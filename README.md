@@ -29,6 +29,12 @@ Google ไม่หยุดหรือลบ Sheet/Drive/trigger เพรา�
 - **โควตา Email**: เช็คก่อนส่ง ถ้าไม่พอจะเลื่อนไปรอบถัดไปและบันทึก error
 - **ลบ PO**: ซ่อน (deleted=TRUE) กู้คืนได้ในชีต
 
+## การเข้าสู่ระบบ
+- **เข้าด้วย Google** (หลัก): Google Identity Services บนหน้าเว็บ → backend ตรวจ ID token กับ `oauth2.googleapis.com/tokeninfo` (aud = Client ID, email_verified, ไม่หมดอายุ) และรับเฉพาะ Email ในโดเมนที่ตั้งไว้ (ค่าเริ่มต้น foodlenoodle.com)
+- ผู้ใช้ใหม่ที่เข้าด้วย Google ได้สิทธิ์ `staff` อัตโนมัติ; บัญชีเจ้าของสคริปต์ได้ `admin`; ผู้ดูแลเพิ่มล่วงหน้าด้วย Email เพื่อกำหนดสิทธิ์ได้
+- **ชื่อผู้ใช้ + รหัสผ่าน** (สำรอง)
+- OAuth Client ID: Google Cloud Console > APIs & Services > Credentials (Web application, Authorized JavaScript origin `https://rd-fn.github.io`) แล้วใส่ในหน้า ตั้งค่า
+
 ## สิทธิ์ผู้ใช้
 `admin` ทุกอย่าง + ตั้งค่า/ผู้ใช้/ส่งใหม่ · `staff` เพิ่ม/แก้ PO, เปลี่ยนสถานะ, ถ่ายรูป · `viewer` ดูอย่างเดียว
 รหัสผ่านเก็บแบบ hash (SHA-256 + salt, 1000 รอบ) ใส่ผิด 5 ครั้งล็อก 10 นาที
