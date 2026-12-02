@@ -79,7 +79,7 @@ function setup() {
   folder_(FILES_FOLDER); folder_(BACKUP_FOLDER);
   installTriggers();
   MailApp.getRemainingDailyQuota(); // ขอสิทธิ์ส่งเมล
-  try { UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo', { muteHttpExceptions: true }); } catch (e) {} // ขอสิทธิ์ตรวจ Google token
+  UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?id_token=setup', { muteHttpExceptions: true }); // ขอสิทธิ์ตรวจ Google token (เข้าสู่ระบบด้วย Google)
   return 'setup ok';
 }
 function installTriggers() {
