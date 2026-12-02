@@ -1,7 +1,16 @@
-/* FN PO Reminder — frontend (GitHub Pages) → Google Apps Script backend */
+/* FN PO โมเดิร์นเทรด (PO Reminder) — frontend (GitHub Pages) → Google Apps Script backend */
 "use strict";
-const APP_VERSION = "1.1.1";
+const APP_VERSION = "1.2.0";
 const CHANGELOG = [
+  { v: "1.2.0", date: "2026-12-02", items: [
+    "เปลี่ยนชื่อเป็น FN PO โมเดิร์นเทรด (เฉพาะลูกค้าโมเดิร์นเทรด)",
+    "สถานะเหลือ 4 แบบ: New PO, จัดส่งแล้ว, ล่าช้า, ยกเลิก",
+    "แนบไฟล์ PO (PDF) แล้วระบบกรอกลูกค้า เลข PO วันที่สั่ง และกำหนดส่งให้อัตโนมัติ (Lemon Farm, Tops)",
+    "เลือกสินค้าจากรายการสินค้า QC พร้อมรูป",
+    "ผู้ดูแลเลือกหลาย PO แล้วลบได้ในหน้ารายการ PO, ลบผู้รับผิดชอบได้",
+    "เข้าด้วยชื่อผู้ใช้หรือ Email + รหัสผ่านสำรองได้ และค้างการเข้าสู่ระบบไว้ 180 วัน",
+    "เปิดเร็วขึ้น: แสดงข้อมูลล่าสุดทันทีแล้วอัปเดตเบื้องหลัง, ตัดส่วนรูปถ่ายตรวจสินค้าออก"
+  ] },
   { v: "1.1.1", date: "2026-12-02", items: [
     "ปุ่มรูปตาแสดง/ซ่อนรหัสผ่านทุกช่อง",
     "ชื่อผู้ใช้สั้นได้ 2 ตัว (เช่น rd) และแจ้งเงื่อนไขชัดขึ้น"
@@ -25,12 +34,11 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const IS_TOUCH = matchMedia("(pointer:coarse)").matches;
-const HAS_WEBCAM = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) && window.isSecureContext !== false;
-const ST_SHORT = { new: "New PO", in_progress: "In Progress", ready: "Ready to Ship", shipped: "Shipped", delayed: "Delayed", cancelled: "Cancelled" };
+const ST_SHORT = { new: "New PO", shipped: "จัดส่งแล้ว", delayed: "ล่าช้า", cancelled: "ยกเลิก" };
 const CLOSED = { shipped: 1, cancelled: 1 };
 const TH_M = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
 
-const S = { token: localStorage.getItem("po_token") || "", user: null, data: null, cache: {}, filter: { q: "", customer: "", person: "", status: "", from: "", to: "", quick: "open" }, sort: { key: "deliveryDate", dir: 1 } };
+const S = { token: localStorage.getItem("po_token") || "", user: null, data: null, cache: {}, products: null, selMode: false, sel: new Set(), filter: { q: "", customer: "", person: "", status: "", from: "", to: "", quick: "open" }, sort: { key: "deliveryDate", dir: 1 } };
 
 /* ---------- utils ---------- */
 const todayYmd = () => new Intl.DateTimeFormat("en-CA", { timeZone: TZ }).format(new Date());
@@ -72,7 +80,7 @@ function eyeify(root = document) {
   });
 }
 function modal(html, wide) { $("#modalCard").innerHTML = html; $("#modalCard").classList.toggle("wide", !!wide); $("#modal").hidden = false; eyeify($("#modalCard")); const f = $("#modalCard input,#modalCard select,#modalCard textarea,#modalCard button"); if (f && !IS_TOUCH) f.focus(); }
-function closeModal() { stopCamera(); $("#modal").hidden = true; $("#modalCard").innerHTML = ""; }
+function closeModal() { $("#modal").hidden = true; $("#modalCard").innerHTML = ""; }
 $("#modal").addEventListener("click", e => { if (e.target.id === "modal" || e.target.closest("[data-close]")) closeModal(); });
 document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#modal").hidden) closeModal(); });
 const isRole = r => ({ viewer: 1, staff: 2, admin: 3 }[S.user && S.user.role] || 0) >= ({ viewer: 1, staff: 2, admin: 3 }[r]);
@@ -85,15 +93,23 @@ function confirmBox(title, text, okLabel = "ยืนยัน", danger) {
 }
 
 /* ---------- API ---------- */
+const READ_ONLY = { ping: 1, bootstrap: 1, getPO: 1, products: 1, fileData: 1, logs: 1, listUsers: 1, systemStatus: 1 };
 async function api(action, payload = {}) {
   if (!CFG.API_URL) throw new Error("ยังไม่ได้ตั้งค่า API_URL ใน config.js");
-  let res;
-  try {
-    res = await fetch(CFG.API_URL, { method: "POST", redirect: "follow", headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify(Object.assign({ action, token: S.token, appVersion: APP_VERSION }, payload)) });
-  } catch (e) { throw new Error("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ ตรวจสอบอินเทอร์เน็ตแล้วลองใหม่"); }
-  if (!res.ok) throw new Error("เซิร์ฟเวอร์ตอบกลับ HTTP " + res.status);
-  const j = await res.json();
+  const body = JSON.stringify(Object.assign({ action, token: S.token, appVersion: APP_VERSION }, payload));
+  const tries = READ_ONLY[action] ? 3 : 1;
+  let j;
+  for (let k = 1; k <= tries; k++) {
+    const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), action === "uploadFile" ? 120000 : 45000);
+    try {
+      const res = await fetch(CFG.API_URL, { method: "POST", redirect: "follow", headers: { "Content-Type": "text/plain;charset=utf-8" }, body, signal: ctl.signal });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      j = await res.json(); break;
+    } catch (e) {
+      if (k === tries) throw new Error(e.name === "AbortError" ? "เซิร์ฟเวอร์ตอบช้าเกินไป ลองใหม่อีกครั้ง" : "เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ ตรวจสอบอินเทอร์เน็ตแล้วลองใหม่");
+      await new Promise(r => setTimeout(r, 800 * k));
+    } finally { clearTimeout(tm); }
+  }
   if (!j.ok) {
     if (j.code === "AUTH") { logoutLocal(); throw new Error(j.error); }
     throw new Error(j.error || "เกิดข้อผิดพลาด");
@@ -113,9 +129,10 @@ async function showAuth() {
   $("#gWrap").hidden = !hasG;
   $("#loginForm").hidden = hasG;
   $("#setupFields").hidden = $("#setupFields2").hidden = $("#userHint").hidden = !setupMode;
+  $("#pwHint").hidden = setupMode;
   eyeify($("#loginForm"));
   $("#authTitle").textContent = hasG ? "เข้าสู่ระบบ" : setupMode ? "สร้างบัญชีผู้ดูแลระบบคนแรก" : "เข้าสู่ระบบ";
-  $("#authHint").textContent = hasG ? `ใช้บัญชี Google ของบริษัท (@${p.allowedDomain || "foodlenoodle.com"})` : setupMode ? "ระบบยังไม่มีผู้ใช้ บัญชีแรกจะเป็นผู้ดูแล (admin) รหัสผ่านอย่างน้อย 8 ตัว" : "";
+  $("#authHint").textContent = hasG ? `ใช้บัญชี Google ของบริษัท (@${p.allowedDomain || "foodlenoodle.com"}) — ระบบจะจำการเข้าสู่ระบบไว้ 180 วัน` : setupMode ? "ระบบยังไม่มีผู้ใช้ บัญชีแรกจะเป็นผู้ดูแล (admin) รหัสผ่านอย่างน้อย 8 ตัว" : "";
   $("#authBtn").textContent = setupMode ? "สร้างบัญชีและเข้าสู่ระบบ" : "เข้าสู่ระบบ";
   $("#lgPass").autocomplete = setupMode ? "new-password" : "current-password";
   if (hasG) renderGoogleButton(gid); else $("#lgUser").focus();
@@ -140,7 +157,7 @@ $("#pwToggle").addEventListener("click", () => { const f = $("#loginForm"); f.hi
 $("#loginForm").addEventListener("submit", async e => {
   e.preventDefault();
   $("#authErr").textContent = "";
-  const username = $("#lgUser").value.trim().toLowerCase(), password = $("#lgPass").value;
+  const username = $("#lgUser").value.trim().toLowerCase().replace(/\s+/g, ""), password = $("#lgPass").value;
   if (setupMode && !/^[a-z0-9._-]{2,32}$/.test(username)) { $("#authErr").textContent = "ชื่อผู้ใช้ต้องเป็นอักษรอังกฤษ ตัวเลข หรือ . _ - ยาว 2-32 ตัว (ไม่มีเว้นวรรค/ภาษาไทย)"; return; }
   try {
     let r;
@@ -153,12 +170,19 @@ $("#loginForm").addEventListener("submit", async e => {
     await start();
   } catch (err) { $("#authErr").textContent = err.message; }
 });
-function logoutLocal() { S.token = ""; S.user = null; S.data = null; localStorage.removeItem("po_token"); try { google.accounts.id.disableAutoSelect(); } catch (e) {} showAuth(); }
+function logoutLocal() { S.token = ""; S.user = null; S.data = null; localStorage.removeItem("po_token"); localStorage.removeItem("po_boot"); try { google.accounts.id.disableAutoSelect(); } catch (e) {} showAuth(); }
 async function logout() { try { await api("logout"); } catch (e) {} logoutLocal(); }
 
 /* ---------- boot ---------- */
 async function start() {
   if (!S.token) return showAuth();
+  let cached = null;
+  try { cached = JSON.parse(localStorage.getItem("po_boot") || "null"); } catch (e) {}
+  if (cached && cached.user) { // แสดงข้อมูลล่าสุดทันที แล้วอัปเดตเบื้องหลัง
+    applyData(cached); $("#auth").hidden = true; $("#app").hidden = false; route();
+    try { await reload(); if (!$("#modal").hidden || isEditing()) return; route(); } catch (e) { if (S.token) toast(e.message, true); }
+    return;
+  }
   loading(true, "กำลังโหลดข้อมูล…");
   try { await reload(); }
   catch (e) { loading(false); if (S.token) { toast(e.message, true); } return; }
@@ -166,8 +190,14 @@ async function start() {
   $("#auth").hidden = true; $("#app").hidden = false;
   route();
 }
+const isEditing = () => /^#\/(new|edit)/.test(location.hash);
 async function reload() {
   const d = await api("bootstrap");
+  applyData(d);
+  try { localStorage.setItem("po_boot", JSON.stringify(d)); } catch (e) {}
+}
+function upsertPo(po) { const i = S.data.pos.findIndex(x => x.id === po.id); if (i >= 0) S.data.pos[i] = po; else S.data.pos.push(po); try { localStorage.setItem("po_boot", JSON.stringify(S.data)); } catch (e) {} }
+function applyData(d) {
   S.data = d; S.user = d.user;
   $("#userName").textContent = S.user.name; $("#avatar").textContent = (S.user.name || "?").trim().charAt(0).toUpperCase();
   $("#settingsTab").hidden = !isRole("admin");
@@ -192,12 +222,12 @@ $("#verBtn").addEventListener("click", e => { e.preventDefault(); e.stopPropagat
 });
 $("#userBtn").addEventListener("click", () => {
   modal(`<h2>${esc(S.user.name)}</h2><p class="hint">ชื่อผู้ใช้ ${esc(S.user.username)} · สิทธิ์ ${esc(S.user.role)}</p>
-  <form id="pwForm">${S.user.hasPassword ? `<label class="lb" for="pw0">รหัสผ่านเดิม</label><input class="inp" id="pw0" type="password" autocomplete="current-password" required>` : `<p class="hint">บัญชีนี้เข้าด้วย Google ตั้งรหัสผ่านสำรองไว้ได้ (ไม่บังคับ)</p><input type="hidden" id="pw0" value="">`}
+  <form id="pwForm">${S.user.hasPassword ? `<label class="lb" for="pw0">รหัสผ่านเดิม</label><input class="inp" id="pw0" type="password" autocomplete="current-password" required>` : `<p class="hint">ตั้งรหัสผ่านสำรองไว้ เพื่อเข้าด้วย <b>${esc(S.user.username)}</b> หรือ <b>${esc(S.user.email || "")}</b> + รหัสผ่าน ในกรณีที่เข้าด้วย Google ไม่ได้</p><input type="hidden" id="pw0" value="">`}
   <label class="lb" for="pw1">รหัสผ่านใหม่ (อย่างน้อย 8 ตัว)</label><input class="inp" id="pw1" type="password" autocomplete="new-password" minlength="8" required>
   <p class="err" id="pwErr"></p>
-  <div class="acts"><button type="button" class="btn btn-danger" id="logoutBtn">ออกจากระบบ</button><span class="spacer"></span><button type="button" class="btn btn-ghost" data-close>ปิด</button><button class="btn btn-primary">เปลี่ยนรหัสผ่าน</button></div></form>`);
+  <div class="acts"><button type="button" class="btn btn-danger" id="logoutBtn">ออกจากระบบ</button><span class="spacer"></span><button type="button" class="btn btn-ghost" data-close>ปิด</button><button class="btn btn-primary">${S.user.hasPassword ? "เปลี่ยนรหัสผ่าน" : "ตั้งรหัสผ่านสำรอง"}</button></div></form>`);
   $("#logoutBtn").onclick = () => { closeModal(); logout(); };
-  $("#pwForm").onsubmit = async e => { e.preventDefault(); try { await api("changePassword", { oldPassword: $("#pw0").value, newPassword: $("#pw1").value }); closeModal(); toast("เปลี่ยนรหัสผ่านแล้ว"); } catch (err) { $("#pwErr").textContent = err.message; } };
+  $("#pwForm").onsubmit = async e => { e.preventDefault(); try { await api("changePassword", { oldPassword: $("#pw0").value, newPassword: $("#pw1").value }); S.user.hasPassword = true; closeModal(); toast("บันทึกรหัสผ่านแล้ว"); } catch (err) { $("#pwErr").textContent = err.message; } };
 });
 
 /* ---------- router ---------- */
@@ -207,7 +237,7 @@ function route() {
   const h = location.hash.replace(/^#\/?/, "") || "dashboard";
   const [view, id] = h.split("/");
   $$(".tab").forEach(t => t.classList.toggle("on", t.dataset.view === (view === "po" || view === "new" || view === "edit" ? "pos" : view)));
-  stopCamera();
+  if (view !== "pos") { S.selMode = false; S.sel.clear(); }
   const m = $("#main");
   if (view === "pos") renderList(m);
   else if (view === "po" && id) renderDetail(m, decodeURIComponent(id));
@@ -240,7 +270,7 @@ function renderDashboard(m) {
     <a class="kpi" href="#/pos" data-q="open"><b class="num">${open.length}</b><span>Pending · ยังไม่เสร็จ</span></a>
     <a class="kpi k-soon" href="#/pos" data-q="soon"><b class="num">${soon.length + todayList.length}</b><span>Due Soon · ใกล้กำหนด</span></a>
     <a class="kpi k-over" href="#/pos" data-q="overdue"><b class="num">${over.length}</b><span>Overdue · เลยกำหนด</span></a>
-    <a class="kpi k-ship" href="#/pos" data-q="shipped"><b class="num">${shipped.length}</b><span>Shipped · ส่งแล้ว</span></a>
+    <a class="kpi k-ship" href="#/pos" data-q="shipped"><b class="num">${shipped.length}</b><span>จัดส่งแล้ว</span></a>
   </div>
   <div class="dash">
     <div class="stack">
@@ -267,6 +297,7 @@ function filtered() {
     if (f.quick === "overdue" && u !== "overdue") return false;
     if (f.quick === "today" && !(p.deliveryDate === t && !CLOSED[p.status])) return false;
     if (f.quick === "shipped" && p.status !== "shipped") return false;
+    if (f.quick === "delayed" && p.status !== "delayed") return false;
     if (f.customer && p.customerId !== f.customer) return false;
     if (f.person && p.responsibleId !== f.person) return false;
     if (f.status && p.status !== f.status) return false;
@@ -280,41 +311,65 @@ function filtered() {
   return arr;
 }
 function renderList(m) {
-  const f = S.filter, d = S.data;
+  const f = S.filter, d = S.data, admin = isRole("admin");
   const opt = (arr, sel, all) => `<option value="">${all}</option>` + arr.map(x => `<option value="${esc(x.id)}" ${x.id === sel ? "selected" : ""}>${esc(x.name || x.label)}</option>`).join("");
   m.innerHTML = `
-  <div class="page-head"><h2>รายการ PO</h2><div class="row"><button class="btn btn-ghost btn-sm" id="csvBtn">ดาวน์โหลด CSV</button><button class="btn btn-ghost btn-sm" id="refreshBtn">รีเฟรช</button></div></div>
-  <div class="chips" id="quick">${[["open", "ยังไม่เสร็จ"], ["today", "ส่งวันนี้"], ["soon", "ใกล้กำหนด"], ["overdue", "เลยกำหนด"], ["shipped", "ส่งแล้ว"], ["all", "ทั้งหมด"]]
+  <div class="page-head"><h2>รายการ PO</h2><div class="row">
+    ${isRole("staff") ? `<a class="btn btn-primary btn-sm" href="#/new">+ เพิ่ม PO</a>` : ""}
+    ${admin ? `<button class="btn btn-ghost btn-sm" id="selBtn">${S.selMode ? "เลิกเลือก" : "เลือกเพื่อลบ"}</button>` : ""}
+    <button class="btn btn-ghost btn-sm" id="csvBtn">CSV</button><button class="btn btn-ghost btn-sm" id="refreshBtn">รีเฟรช</button></div></div>
+  <div class="chips" id="quick">${[["open", "ยังไม่ส่ง"], ["today", "ส่งวันนี้"], ["soon", "ใกล้กำหนด"], ["overdue", "เลยกำหนด"], ["delayed", "ล่าช้า"], ["shipped", "จัดส่งแล้ว"], ["all", "ทั้งหมด"]]
     .map(([k, l]) => `<button class="fchip ${f.quick === k ? "on" : ""}" data-k="${k}">${l}</button>`).join("")}</div>
   <div class="filters">
     <div class="fsearch"><label class="lb" for="fq">ค้นหา (เลข PO, สินค้า, หมายเหตุ)</label><input class="inp" id="fq" value="${esc(f.q)}" placeholder="พิมพ์เพื่อค้นหา…" type="search"></div>
     <div><label class="lb" for="fc">ลูกค้า</label><select class="inp" id="fc">${opt(d.customers, f.customer, "ทุกลูกค้า")}</select></div>
     <div><label class="lb" for="fp">ผู้รับผิดชอบ</label><select class="inp" id="fp">${opt(d.people, f.person, "ทุกคน")}</select></div>
-    <div><label class="lb" for="fs">สถานะ</label><select class="inp" id="fs">${opt(d.statuses.map(s => ({ id: s.id, name: ST_SHORT[s.id] })), f.status, "ทุกสถานะ")}</select></div>
+    <div><label class="lb" for="fs">สถานะ</label><select class="inp" id="fs">${opt(d.statuses.map(s => ({ id: s.id, name: ST_SHORT[s.id] || s.id })), f.status, "ทุกสถานะ")}</select></div>
     <div><label class="lb" for="ff">กำหนดส่งตั้งแต่</label><input class="inp" type="date" id="ff" value="${esc(f.from)}"></div>
     <div><label class="lb" for="ft">ถึง</label><input class="inp" type="date" id="ft" value="${esc(f.to)}"></div>
   </div>
+  <div class="selbar" id="selBar" ${S.selMode ? "" : "hidden"}><span id="selCount"></span><button class="btn btn-ghost btn-sm" id="selAll">เลือกทั้งหมดที่แสดง</button><button class="btn btn-danger btn-sm" id="selDel">ลบที่เลือก</button></div>
   <div id="listOut"></div>`;
   const out = $("#listOut");
+  const updSel = () => { $("#selCount").textContent = `เลือกแล้ว ${S.sel.size} รายการ`; $("#selDel").disabled = !S.sel.size; };
   const draw = () => {
-    const arr = filtered(), pc = d.photoCounts || {};
+    const arr = filtered(), fc = d.fileCounts || {}, sm = S.selMode;
+    const ck = p => sm ? `<input type="checkbox" class="selck" data-sel="${esc(p.id)}" ${S.sel.has(p.id) ? "checked" : ""} aria-label="เลือก PO ${esc(p.poNumber)}">` : "";
     const th = (k, l) => `<th class="sort ${S.sort.key === k ? (S.sort.dir > 0 ? "asc" : "desc") : ""}" data-s="${k}">${l}</th>`;
     out.innerHTML = !arr.length ? `<div class="card empty">ไม่พบ PO ตามเงื่อนไข${isRole("staff") ? ` · <a href="#/new">เพิ่ม PO ใหม่</a>` : ""}</div>` : `
     <p class="hint" style="margin-bottom:8px">พบ ${arr.length} รายการ</p>
-    <div class="tablewrap respond"><table class="t"><thead><tr>${th("deliveryDate", "กำหนดส่ง")}<th>เหลือ</th>${th("customer", "ลูกค้า")}${th("poNumber", "เลขที่ PO")}<th>สินค้า</th>${th("responsible", "ผู้รับผิดชอบ")}${th("status", "สถานะ")}<th>ไฟล์</th></tr></thead>
-    <tbody>${arr.map(p => `<tr class="click u-${urgency(p)}" data-id="${esc(p.id)}"><td class="num">${thDate(p.deliveryDate, true)}${p.deliveryTime ? `<br><small class="muted">${esc(p.deliveryTime)}</small>` : ""}</td><td>${dueText(p)}</td>
+    <div class="tablewrap respond"><table class="t"><thead><tr>${sm ? "<th></th>" : ""}${th("deliveryDate", "กำหนดส่ง")}<th>เหลือ</th>${th("customer", "ลูกค้า")}${th("poNumber", "เลขที่ PO")}<th>สินค้า</th>${th("responsible", "ผู้รับผิดชอบ")}${th("status", "สถานะ")}<th>ไฟล์</th></tr></thead>
+    <tbody>${arr.map(p => `<tr class="click u-${urgency(p)} ${S.sel.has(p.id) ? "picked" : ""}" data-id="${esc(p.id)}">${sm ? `<td>${ck(p)}</td>` : ""}<td class="num">${thDate(p.deliveryDate, true)}${p.deliveryTime ? `<br><small class="muted">${esc(p.deliveryTime)}</small>` : ""}</td><td>${dueText(p)}</td>
       <td>${esc(p.customer)}</td><td><b>${esc(p.poNumber)}</b></td><td class="prod">${esc(itemsLine(p))}</td><td>${esc(p.responsible || "-")}</td><td>${chip(p.status)}</td>
-      <td class="muted num">${pc[p.id] ? `📷${pc[p.id].photo} 📄${pc[p.id].po}` : "-"}</td></tr>`).join("")}</tbody></table></div>
-    <div class="pocards">${arr.map(p => `<a class="pocard u-${urgency(p)}" href="#/po/${encodeURIComponent(p.id)}"><div class="l1"><b>${esc(p.customer)} · ${esc(p.poNumber)}</b>${chip(p.status)}</div>
+      <td class="muted num">${fc[p.id] ? `📄 ${fc[p.id]}` : "-"}</td></tr>`).join("")}</tbody></table></div>
+    <div class="pocards">${arr.map(p => `<a class="pocard u-${urgency(p)} ${S.sel.has(p.id) ? "picked" : ""}" data-id="${esc(p.id)}" href="#/po/${encodeURIComponent(p.id)}"><div class="l1"><b>${ck(p)}${esc(p.customer)} · ${esc(p.poNumber)}</b>${chip(p.status)}</div>
       <div class="l1" style="margin-top:4px"><span class="num">ส่ง ${thDate(p.deliveryDate, true)}${p.deliveryTime ? " " + esc(p.deliveryTime) : ""}</span>${dueText(p)}</div>
       <div class="l2">${esc(itemsLine(p))}</div><div class="l2">ผู้รับผิดชอบ: ${esc(p.responsible || "-")}</div></a>`).join("")}</div>`;
-    $$("tr[data-id]", out).forEach(tr => tr.onclick = () => location.hash = "#/po/" + encodeURIComponent(tr.dataset.id));
+    const toggle = id => { S.sel.has(id) ? S.sel.delete(id) : S.sel.add(id); $$(`[data-id="${CSS.escape(id)}"]`, out).forEach(el => { el.classList.toggle("picked", S.sel.has(id)); const c = el.querySelector(".selck"); if (c) c.checked = S.sel.has(id); }); updSel(); };
+    $$("[data-id]", out).forEach(el => el.onclick = e => {
+      if (S.selMode) { e.preventDefault(); toggle(el.dataset.id); return; }
+      if (el.tagName === "TR") location.hash = "#/po/" + encodeURIComponent(el.dataset.id);
+    });
     $$("th[data-s]", out).forEach(h => h.onclick = () => { S.sort = { key: h.dataset.s, dir: S.sort.key === h.dataset.s ? -S.sort.dir : 1 }; draw(); });
+    if (sm) updSel();
   };
   $$("#quick .fchip").forEach(b => b.onclick = () => { S.filter.quick = b.dataset.k; $$("#quick .fchip").forEach(x => x.classList.toggle("on", x === b)); draw(); });
   [["#fq", "q"], ["#fc", "customer"], ["#fp", "person"], ["#fs", "status"], ["#ff", "from"], ["#ft", "to"]].forEach(([sel, k]) => $(sel).addEventListener("input", e => { S.filter[k] = e.target.value; draw(); }));
   $("#refreshBtn").onclick = refresh;
   $("#csvBtn").onclick = () => downloadCsv(filtered());
+  if (admin) {
+    $("#selBtn").onclick = () => { S.selMode = !S.selMode; S.sel.clear(); renderList(m); };
+    $("#selAll").onclick = () => { filtered().forEach(p => S.sel.add(p.id)); draw(); };
+    $("#selDel").onclick = async () => {
+      const ids = Array.from(S.sel), names = S.data.pos.filter(p => S.sel.has(p.id)).map(p => esc(p.poNumber));
+      if (!ids.length) return;
+      if (!(await confirmBox(`ลบ ${ids.length} PO?`, `${names.slice(0, 8).join(", ")}${names.length > 8 ? " …" : ""}<br>PO จะถูกซ่อนจากระบบและหยุดแจ้งเตือน (กู้คืนได้จาก Google Sheet)`, "ลบ", true))) return;
+      loading(true, "กำลังลบ…");
+      try { await api("deletePOs", { ids }); S.data.pos = S.data.pos.filter(p => !S.sel.has(p.id)); S.sel.clear(); S.selMode = false; toast(`ลบ ${ids.length} PO แล้ว`); renderList(m); reload().catch(() => {}); }
+      catch (e) { toast(e.message, true); }
+      loading(false);
+    };
+  }
   draw();
 }
 function downloadCsv(arr) {
@@ -322,6 +377,41 @@ function downloadCsv(arr) {
     .concat(arr.map(p => [p.customer, p.poNumber, p.poDate, p.deliveryDate, p.deliveryTime, itemsLine(p), p.responsible, ST_SHORT[p.status], p.remark]));
   const csv = "﻿" + rows.map(r => r.map(v => `"${String(v == null ? "" : v).replace(/"/g, '""')}"`).join(",")).join("\r\n");
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = `PO-${todayYmd()}.csv`; a.click();
+}
+
+/* ---------- products (จาก QC) ---------- */
+async function loadProducts(refresh) {
+  if (!refresh && S.products) return S.products;
+  if (!refresh) { try { const c = JSON.parse(localStorage.getItem("po_products") || "null"); if (c && Date.now() - c.at < 6 * 3600e3) { S.products = c.list; api("products").then(r => { S.products = r.products; localStorage.setItem("po_products", JSON.stringify({ at: Date.now(), list: r.products })); }).catch(() => {}); return S.products; } } catch (e) {} }
+  const r = await api("products", { refresh: !!refresh });
+  S.products = r.products || [];
+  try { localStorage.setItem("po_products", JSON.stringify({ at: Date.now(), list: S.products })); } catch (e) {}
+  return S.products;
+}
+const thumb = (url, cls = "pthumb") => url ? `<img class="${cls}" src="${esc(url)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.visibility='hidden'">` : `<span class="${cls} noimg">📦</span>`;
+function pickProducts() {
+  return new Promise(async res => {
+    modal(`<h2>เลือกสินค้า (จาก QC เช็คสินค้าก่อนจัดส่ง)</h2>
+      <div class="row"><input class="inp" id="ppQ" type="search" placeholder="ค้นหาชื่อสินค้า…" style="flex:1"><button type="button" class="btn btn-ghost btn-sm" id="ppRe" title="ดึงรายการสินค้าใหม่">↻</button></div>
+      <div class="pgrid" id="ppGrid"><p class="empty">กำลังโหลดสินค้า…</p></div>
+      <div class="acts"><span class="hint" id="ppN"></span><span class="spacer"></span><button type="button" class="btn btn-ghost" id="ppNo">ยกเลิก</button><button type="button" class="btn btn-primary" id="ppOk" disabled>เพิ่มรายการ</button></div>`, true);
+    const chosen = new Map();
+    let list = [];
+    const draw = () => {
+      const q = $("#ppQ").value.trim().toLowerCase();
+      const arr = list.filter(x => !q || (x.name + " " + x.code + " " + x.category).toLowerCase().includes(q));
+      $("#ppGrid").innerHTML = arr.length ? arr.map((x, i) => `<button type="button" class="pcard ${chosen.has(x.name) ? "on" : ""}" data-n="${esc(x.name)}">${thumb(x.image, "pimg")}<span>${esc(x.name)}</span></button>`).join("") : `<p class="empty">${list.length ? "ไม่พบสินค้า" : "ยังไม่มีรายการสินค้าในระบบ QC"}</p>`;
+      $("#ppN").textContent = chosen.size ? `เลือก ${chosen.size} รายการ` : "แตะสินค้าเพื่อเลือก (เลือกได้หลายรายการ)";
+      $("#ppOk").disabled = !chosen.size; $("#ppOk").textContent = chosen.size ? `เพิ่ม ${chosen.size} รายการ` : "เพิ่มรายการ";
+    };
+    const load = async refresh => { try { list = await loadProducts(refresh); draw(); } catch (e) { $("#ppGrid").innerHTML = `<p class="empty">${esc(e.message)}</p>`; } };
+    $("#ppGrid").onclick = e => { const c = e.target.closest(".pcard"); if (!c) return; const x = list.find(y => y.name === c.dataset.n); if (chosen.has(x.name)) chosen.delete(x.name); else chosen.set(x.name, x); c.classList.toggle("on"); draw(); };
+    $("#ppQ").oninput = draw;
+    $("#ppRe").onclick = () => { $("#ppGrid").innerHTML = `<p class="empty">กำลังโหลด…</p>`; load(true); };
+    $("#ppNo").onclick = () => { closeModal(); res([]); };
+    $("#ppOk").onclick = () => { closeModal(); res(Array.from(chosen.values())); };
+    load(false);
+  });
 }
 
 /* ---------- PO form ---------- */
@@ -332,25 +422,29 @@ function renderForm(m, id) {
   const p = id ? d.pos.find(x => x.id === id) : null;
   if (id && !p) { m.innerHTML = `<div class="card empty">ไม่พบ PO นี้</div>`; return; }
   pendingUploads = [];
-  const v = p || { customerId: "", poNumber: "", poDate: todayYmd(), deliveryDate: "", deliveryTime: "", items: [{ product: "", qty: "", unit: "" }], responsibleId: "", recipients: "", remark: "" };
+  const v = p || { customerId: "", poNumber: "", poDate: todayYmd(), deliveryDate: "", deliveryTime: "", items: [], responsibleId: "", recipients: "", remark: "" };
   const custOpts = d.customers.filter(c => c.active || c.id === v.customerId).map(c => `<option value="${esc(c.id)}" ${c.id === v.customerId ? "selected" : ""}>${esc(c.name)}</option>`).join("");
   const pplOpts = d.people.filter(c => c.active || c.id === v.responsibleId).map(c => `<option value="${esc(c.id)}" ${c.id === v.responsibleId ? "selected" : ""}>${esc(c.name)}</option>`).join("");
   m.innerHTML = `
   <div class="page-head"><div><a href="${p ? "#/po/" + encodeURIComponent(p.id) : "#/pos"}">← กลับ</a><h2>${p ? "แก้ไข PO " + esc(p.poNumber) : "Add New PO – เพิ่ม PO ใหม่"}</h2></div></div>
   <form id="poForm" class="stack" novalidate>
+    ${p ? "" : `<div class="card dropcard" id="dropZone"><div class="row" style="align-items:center"><button type="button" class="btn btn-primary" id="pickPo">📄 แนบไฟล์ PO</button>
+      <div style="flex:1;min-width:200px"><b>แนบไฟล์ PO ก่อน แล้วระบบจะกรอกข้อมูลให้</b><p class="hint" id="parseMsg" style="margin:2px 0 0">รองรับ PDF ของ Lemon Farm และ Tops: ดึงลูกค้า เลข PO วันที่สั่ง และกำหนดส่งให้อัตโนมัติ (หรือลากไฟล์มาวางตรงนี้)</p></div></div>
+      <ul class="files" id="pendList" style="margin-top:8px"></ul></div>`}
     <div class="card"><div class="card-head"><h2>ข้อมูล PO</h2></div>
       <div class="grid2">
         <div><label class="lb" for="f_cust">ลูกค้า <span class="req">*</span></label><select class="inp" id="f_cust" required><option value="">— เลือกลูกค้า —</option>${custOpts}</select></div>
-        <div><label class="lb" for="f_no">เลขที่ PO <span class="req">*</span></label><input class="inp" id="f_no" value="${esc(v.poNumber)}" required autocomplete="off"></div>
+        <div><label class="lb" for="f_no">เลขที่ PO <span class="req">*</span></label><input class="inp" id="f_no" value="${esc(v.poNumber)}" required autocomplete="off"><p class="hint warnhint" id="dupHint" hidden></p></div>
         <div><label class="lb" for="f_podate">วันที่ออก PO</label><input class="inp" type="date" id="f_podate" value="${esc(v.poDate)}"></div>
         <div class="grid2" style="gap:0 10px"><div><label class="lb" for="f_due">กำหนดส่ง <span class="req">*</span></label><input class="inp" type="date" id="f_due" value="${esc(v.deliveryDate)}" required></div>
           <div><label class="lb" for="f_time">เวลาส่ง (ถ้ามี)</label><input class="inp" type="time" id="f_time" value="${esc(v.deliveryTime)}"></div></div>
       </div>
       ${p ? `<p class="hint" id="dueHint"></p>` : ""}
     </div>
-    <div class="card"><div class="card-head"><h2>รายการสินค้า</h2><button type="button" class="btn btn-ghost btn-sm" id="addItem">+ เพิ่มรายการ</button></div>
-      <div class="itemrow hint" style="margin:0 0 4px"><span>สินค้า</span><span>จำนวน</span><span>หน่วย</span><span></span></div>
+    <div class="card"><div class="card-head"><h2>รายการสินค้า</h2><div class="row"><button type="button" class="btn btn-primary btn-sm" id="pickProd">+ เลือกจากสินค้า QC</button><button type="button" class="btn btn-ghost btn-sm" id="addItem">+ พิมพ์เอง</button></div></div>
+      <div class="itemrow hint ihead" style="margin:0 0 4px"><span></span><span>สินค้า</span><span>จำนวน</span><span>หน่วย</span><span></span></div>
       <div class="items" id="items"></div>
+      <p class="empty" id="noItems">ยังไม่มีรายการ กด “เลือกจากสินค้า QC”</p>
     </div>
     <div class="card"><div class="card-head"><h2>ผู้รับผิดชอบและการแจ้งเตือน</h2></div>
       <div class="grid2">
@@ -361,37 +455,64 @@ function renderForm(m, id) {
         <div class="full"><label class="lb" for="f_rm">หมายเหตุ</label><textarea class="inp" id="f_rm" rows="2">${esc(v.remark)}</textarea></div>
       </div>
     </div>
-    ${p ? "" : `<div class="card"><div class="card-head"><h2>แนบไฟล์ PO และรูปถ่าย</h2></div>
-      <div class="row"><button type="button" class="btn btn-ghost" id="pickPo">📄 แนบไฟล์ PO (PDF/รูป)</button><button type="button" class="btn btn-ghost" id="pickCam">📷 ถ่ายรูป</button><button type="button" class="btn btn-ghost" id="pickPh">🖼 เลือกรูปจากเครื่อง</button></div>
-      <ul class="files" id="pendList" style="margin-top:10px"></ul><p class="hint">ไฟล์จะอัปโหลดหลังกดบันทึก รูปจะถูกย่อและประทับวันเวลาอัตโนมัติ</p></div>`}
     <p class="err" id="formErr" role="alert"></p>
-    <div class="acts" style="justify-content:flex-start"><button class="btn btn-primary" id="saveBtn">${p ? "บันทึกการแก้ไข" : "บันทึก PO"}</button><a class="btn btn-ghost" href="${p ? "#/po/" + encodeURIComponent(p.id) : "#/pos"}">ยกเลิก</a></div>
+    <div class="acts sticky-acts" style="justify-content:flex-start"><button class="btn btn-primary" id="saveBtn">${p ? "บันทึกการแก้ไข" : "บันทึก PO"}</button><a class="btn btn-ghost" href="${p ? "#/po/" + encodeURIComponent(p.id) : "#/pos"}">ยกเลิก</a></div>
   </form>`;
   const itemsEl = $("#items");
-  const addRow = (it = { product: "", qty: "", unit: "" }) => {
-    const r = document.createElement("div"); r.className = "itemrow";
-    r.innerHTML = `<input class="inp i-p" placeholder="ชื่อสินค้า" value="${esc(it.product)}" aria-label="สินค้า"><input class="inp i-q num" inputmode="decimal" placeholder="0" value="${esc(it.qty)}" aria-label="จำนวน"><input class="inp i-u" placeholder="กล่อง" value="${esc(it.unit)}" aria-label="หน่วย" list="unitList"><button type="button" class="icon-btn" aria-label="ลบรายการ">✕</button>`;
-    r.querySelector("button").onclick = () => { if ($$(".itemrow", itemsEl).length > 1) r.remove(); else r.querySelectorAll("input").forEach(i => i.value = ""); };
-    itemsEl.appendChild(r);
+  const syncEmpty = () => { const n = $$(".itemrow", itemsEl).length; $("#noItems").hidden = !!n; $(".ihead").hidden = !n; };
+  const setImg = (r, url) => { r.dataset.image = url || ""; r.querySelector(".ithumb").outerHTML = `<span class="ithumb">${thumb(url)}</span>`; };
+  const addRow = (it = { product: "", qty: "", unit: "", image: "" }) => {
+    const r = document.createElement("div"); r.className = "itemrow"; r.dataset.image = it.image || "";
+    r.innerHTML = `<span class="ithumb">${thumb(it.image)}</span><input class="inp i-p" placeholder="ชื่อสินค้า" value="${esc(it.product)}" aria-label="สินค้า" list="prodList"><input class="inp i-q num" inputmode="decimal" placeholder="จำนวน" value="${esc(it.qty)}" aria-label="จำนวน"><input class="inp i-u" placeholder="หน่วย" value="${esc(it.unit)}" aria-label="หน่วย" list="unitList"><button type="button" class="icon-btn" aria-label="ลบรายการ">✕</button>`;
+    r.querySelector("button").onclick = () => { r.remove(); syncEmpty(); };
+    r.querySelector(".i-p").addEventListener("change", e => { const x = (S.products || []).find(y => y.name === e.target.value.trim()); setImg(r, x ? x.image : ""); if (x && x.unit && !r.querySelector(".i-u").value) r.querySelector(".i-u").value = x.unit; });
+    itemsEl.appendChild(r); syncEmpty(); return r;
   };
-  (v.items && v.items.length ? v.items : [{}]).forEach(addRow);
-  if (!$("#unitList")) document.body.insertAdjacentHTML("beforeend", `<datalist id="unitList">${["กล่อง", "แพ็ค", "ซอง", "ลัง", "ชิ้น", "กก.", "ถุง"].map(u => `<option value="${u}">`).join("")}</datalist>`);
-  $("#addItem").onclick = () => { addRow(); $$(".i-p", itemsEl).pop().focus(); };
+  (v.items || []).forEach(addRow); syncEmpty();
+  if (!$("#unitList")) document.body.insertAdjacentHTML("beforeend", `<datalist id="unitList">${["ชิ้น", "แพ็ค", "ซอง", "กล่อง", "ลัง", "ถุง", "กก."].map(u => `<option value="${u}">`).join("")}</datalist><datalist id="prodList"></datalist>`);
+  loadProducts().then(list => { const dl = $("#prodList"); if (dl) dl.innerHTML = list.map(x => `<option value="${esc(x.name)}">`).join(""); }).catch(() => {});
+  $("#addItem").onclick = () => { addRow().querySelector(".i-p").focus(); };
+  $("#pickProd").onclick = async () => {
+    const chosen = await pickProducts();
+    chosen.forEach(x => { const r = addRow({ product: x.name, qty: "", unit: x.unit || "", image: x.image }); });
+    const first = $$(".itemrow .i-q", itemsEl).find(i => !i.value); if (first && !IS_TOUCH) first.focus();
+  };
   const fillEmails = list => { const cur = $("#f_rcp").value.split(/[,;\s]+/).filter(Boolean); list.split(/[,;\s]+/).filter(Boolean).forEach(e => { if (!cur.includes(e)) cur.push(e); }); $("#f_rcp").value = cur.join(", "); };
-  $("#f_cust").onchange = e => { const c = d.customers.find(x => x.id === e.target.value); if (c && c.emails) fillEmails(c.emails); };
+  const onCust = () => { const c = d.customers.find(x => x.id === $("#f_cust").value); if (c && c.emails) fillEmails(c.emails); checkDup(); };
+  $("#f_cust").onchange = onCust;
   $("#f_resp").onchange = e => { const c = d.people.find(x => x.id === e.target.value); if (c && c.email) fillEmails(c.email); };
+  const checkDup = () => { const no = $("#f_no").value.trim().toLowerCase(); const dup = no && d.pos.find(x => x.poNumber.toLowerCase() === no && x.customerId === $("#f_cust").value && (!p || x.id !== p.id)); const h = $("#dupHint"); h.hidden = !dup; if (dup) h.innerHTML = `มี PO เลขนี้ในระบบแล้ว · <a href="#/po/${encodeURIComponent(dup.id)}">เปิดดู</a>`; };
+  $("#f_no").addEventListener("input", checkDup);
   if (p) $("#f_due").addEventListener("change", () => { $("#dueHint").textContent = $("#f_due").value !== p.deliveryDate ? "เปลี่ยนกำหนดส่ง: ระบบจะยกเลิกรอบแจ้งเตือนเดิมที่ยังไม่ส่ง และคำนวณรอบใหม่ตามวันใหม่ให้อัตโนมัติ" : ""; });
   if (!p) {
-    const drawPend = () => { $("#pendList").innerHTML = pendingUploads.map((u, i) => `<li><span class="ftype ${u.kind === "photo" ? "img" : ""}">${u.kind === "photo" ? "รูป" : "PO"}</span><span class="fn">${esc(u.name)}</span><button type="button" class="btn btn-ghost btn-sm" data-i="${i}">ลบ</button></li>`).join(""); $$("#pendList [data-i]").forEach(b => b.onclick = () => { pendingUploads.splice(+b.dataset.i, 1); drawPend(); }); };
-    photoTarget = async files => { for (const f of files) { try { const ph = await processPhoto(f, $("#f_no").value); pendingUploads.push({ kind: "photo", name: ph.name, data: ph.dataUrl }); } catch (e) { toast("เปิดรูปไม่ได้", true); } } drawPend(); };
-    poFileTarget = async files => { for (const f of files) { try { pendingUploads.push(await readPoFile(f)); } catch (e) { toast(e.message, true); } } drawPend(); };
+    const drawPend = () => { $("#pendList").innerHTML = pendingUploads.map((u, i) => `<li><span class="ftype">${/\.pdf$/i.test(u.name) ? "PDF" : "รูป"}</span><span class="fn">${esc(u.name)}</span><button type="button" class="btn btn-ghost btn-sm" data-i="${i}">เอาออก</button></li>`).join(""); $$("#pendList [data-i]").forEach(b => b.onclick = () => { pendingUploads.splice(+b.dataset.i, 1); drawPend(); }); };
+    const mark = el => { el.classList.add("autofill"); setTimeout(() => el.classList.remove("autofill"), 4000); };
+    const autofill = async f => {
+      const msg = $("#parseMsg");
+      if (!/pdf/i.test(f.type) && !/\.pdf$/i.test(f.name)) { msg.textContent = "แนบรูปแล้ว · ไฟล์รูปอ่านข้อมูลอัตโนมัติไม่ได้ กรุณากรอกเลข PO และกำหนดส่งเอง"; return; }
+      msg.textContent = "กำลังอ่านไฟล์ PO…";
+      try {
+        const text = await PoParse.pdfText(f);
+        const r = PoParse.parse(text, d.customers.filter(c => c.active), f.name);
+        const got = [];
+        if (r.customerId && !$("#f_cust").value) { $("#f_cust").value = r.customerId; onCust(); mark($("#f_cust")); got.push("ลูกค้า"); }
+        if (r.poNumber && !$("#f_no").value.trim()) { $("#f_no").value = r.poNumber; mark($("#f_no")); checkDup(); got.push("เลข PO"); }
+        if (r.poDate && ($("#f_podate").value === todayYmd() || !$("#f_podate").value)) { $("#f_podate").value = r.poDate; mark($("#f_podate")); got.push("วันที่สั่ง"); }
+        if (r.deliveryDate && !$("#f_due").value) { $("#f_due").value = r.deliveryDate; mark($("#f_due")); got.push("กำหนดส่ง " + thDate(r.deliveryDate)); }
+        if (r.deliverTo && !$("#f_rm").value.trim()) { $("#f_rm").value = "ส่งที่: " + r.deliverTo; mark($("#f_rm")); }
+        msg.innerHTML = got.length ? `✓ กรอกให้แล้ว: <b>${esc(got.join(", "))}</b> — กรุณาตรวจสอบอีกครั้ง` : (text.trim().length < 30 ? "ไฟล์นี้เป็นภาพสแกน อ่านข้อความไม่ได้ กรุณากรอกเอง" : "ไม่พบเลข PO/กำหนดส่งในไฟล์ (หรือกรอกไว้แล้ว) กรุณาตรวจสอบเอง");
+      } catch (e) { msg.textContent = "อ่านข้อมูลจากไฟล์ไม่ได้ กรุณากรอกเอง (" + e.message + ")"; }
+    };
+    poFileTarget = async files => { for (const f of files) { try { pendingUploads.push(await readPoFile(f)); drawPend(); await autofill(f); } catch (e) { toast(e.message, true); } } };
     $("#pickPo").onclick = () => $("#poFileInput").click();
-    $("#pickPh").onclick = () => $("#phInput").click();
-    $("#pickCam").onclick = () => takePhoto();
+    const dz = $("#dropZone");
+    dz.addEventListener("dragover", e => { e.preventDefault(); dz.classList.add("drag"); });
+    dz.addEventListener("dragleave", () => dz.classList.remove("drag"));
+    dz.addEventListener("drop", e => { e.preventDefault(); dz.classList.remove("drag"); if (e.dataTransfer.files.length) poFileTarget(Array.from(e.dataTransfer.files)); });
   }
   $("#poForm").onsubmit = async e => {
     e.preventDefault();
-    const items = $$(".itemrow", itemsEl).map(r => ({ product: r.querySelector(".i-p").value.trim(), qty: r.querySelector(".i-q").value.trim(), unit: r.querySelector(".i-u").value.trim() })).filter(i => i.product);
+    const items = $$(".itemrow", itemsEl).map(r => ({ product: r.querySelector(".i-p").value.trim(), qty: r.querySelector(".i-q").value.trim(), unit: r.querySelector(".i-u").value.trim(), image: r.dataset.image || "" })).filter(i => i.product);
     const po = { id: p && p.id, version: p && p.version, customerId: $("#f_cust").value, poNumber: $("#f_no").value.trim(), poDate: $("#f_podate").value, deliveryDate: $("#f_due").value,
       deliveryTime: $("#f_time").value, items, responsibleId: $("#f_resp").value, recipients: $("#f_rcp").value, remark: $("#f_rm").value.trim() };
     const err = !po.customerId ? "กรุณาเลือกลูกค้า" : !po.poNumber ? "กรุณาใส่เลขที่ PO" : !po.deliveryDate ? "กรุณาใส่วันกำหนดส่ง" : !items.length ? "กรุณาใส่รายการสินค้าอย่างน้อย 1 รายการ" : !po.recipients.trim() ? "กรุณาใส่ Email ผู้รับแจ้งเตือน" : "";
@@ -404,12 +525,13 @@ function renderForm(m, id) {
       const saved = r.po;
       for (let i = 0; i < pendingUploads.length; i++) {
         loading(true, `กำลังอัปโหลดไฟล์ ${i + 1}/${pendingUploads.length}…`);
-        try { await api("uploadFile", Object.assign({ poId: saved.id }, pendingUploads[i])); } catch (e2) { toast("อัปโหลด " + pendingUploads[i].name + " ไม่สำเร็จ: " + e2.message, true); }
+        try { await api("uploadFile", Object.assign({ poId: saved.id }, pendingUploads[i])); d.fileCounts = d.fileCounts || {}; d.fileCounts[saved.id] = (d.fileCounts[saved.id] || 0) + 1; } catch (e2) { toast("อัปโหลด " + pendingUploads[i].name + " ไม่สำเร็จ: " + e2.message, true); }
       }
       pendingUploads = [];
-      await reload();
+      upsertPo(saved);
       toast(p ? "บันทึกการแก้ไขแล้ว" : "บันทึก PO แล้ว");
       location.hash = "#/po/" + encodeURIComponent(saved.id);
+      reload().catch(() => {});
     } catch (e3) { $("#formErr").textContent = e3.message; }
     finally { loading(false); const b = $("#saveBtn"); if (b) b.disabled = false; }
   };
@@ -418,95 +540,76 @@ function renderForm(m, id) {
 /* ---------- PO detail ---------- */
 async function renderDetail(m, id) {
   const base = S.data.pos.find(p => p.id === id);
-  m.innerHTML = `<div class="card empty">กำลังโหลด PO…</div>`;
+  if (base) drawDetail(m, base, null); else m.innerHTML = `<div class="card empty">กำลังโหลด PO…</div>`;
   let det;
-  try { det = await api("getPO", { id }); } catch (e) { m.innerHTML = `<div class="card empty">${esc(e.message)} · <a href="#/pos">กลับไปรายการ PO</a></div>`; return; }
+  try { det = await api("getPO", { id }); } catch (e) { if (!base) m.innerHTML = `<div class="card empty">${esc(e.message)} · <a href="#/pos">กลับไปรายการ PO</a></div>`; else toast(e.message, true); return; }
   if (location.hash.indexOf(encodeURIComponent(id)) < 0) return;
-  const p = det.po;
-  const i = S.data.pos.findIndex(x => x.id === id); if (i >= 0) S.data.pos[i] = p; else S.data.pos.push(p);
-  const photos = det.files.filter(f => f.kind === "photo"), poFiles = det.files.filter(f => f.kind !== "photo");
+  const i = S.data.pos.findIndex(x => x.id === id); if (i >= 0) S.data.pos[i] = det.po; else S.data.pos.push(det.po);
+  drawDetail(m, det.po, det);
+}
+function drawDetail(m, p, det) {
+  const wait = `<p class="empty">กำลังโหลด…</p>`;
+  const files = det ? det.files : [];
   const canEdit = isRole("staff");
   const RS = { sent: "ส่งแล้ว", scheduled: "รอส่ง", failed: "ส่งไม่สำเร็จ", sending: "กำลังส่ง", missed: "ข้าม (เลยวันแล้ว)", stopped: "หยุดแจ้ง (ปิด PO)", cancelled: "ยกเลิก", skipped: "ข้าม" };
   m.innerHTML = `
   <div class="page-head"><div><a href="#/pos">← รายการ PO</a><h2>${esc(p.customer)} · PO ${esc(p.poNumber)}</h2><div class="row" style="margin-top:6px">${chip(p.status)} ${dueText(p)}</div></div>
-    ${canEdit ? `<div class="row"><a class="btn btn-ghost" href="#/edit/${encodeURIComponent(p.id)}">แก้ไข PO</a>${isRole("admin") ? `<button class="btn btn-danger" id="delPo">ลบ</button>` : ""}</div>` : ""}</div>
+    ${canEdit ? `<div class="row"><a class="btn btn-ghost" href="#/edit/${encodeURIComponent(p.id)}">แก้ไข PO</a>${isRole("admin") ? `<button class="btn btn-danger" id="delPo">ลบ PO</button>` : ""}</div>` : ""}</div>
   <div class="detail">
     <div class="stack">
-      ${canEdit ? `<div class="card"><div class="card-head"><h2>เปลี่ยนสถานะ</h2></div><div class="statusbar">${S.data.statuses.map(s => `<button class="stbtn chip st-${s.id} ${p.status === s.id ? "on" : ""}" data-st="${s.id}">${esc(ST_SHORT[s.id])}</button>`).join("")}</div>
-        <p class="hint">เมื่อเปลี่ยนเป็น Shipped หรือ Cancelled ระบบจะหยุดแจ้งเตือน PO นี้ทันที</p></div>` : ""}
+      ${canEdit ? `<div class="card"><div class="card-head"><h2>เปลี่ยนสถานะ</h2></div><div class="statusbar">${S.data.statuses.map(s => `<button class="stbtn chip st-${s.id} ${p.status === s.id ? "on" : ""}" data-st="${s.id}">${esc(ST_SHORT[s.id] || s.id)}</button>`).join("")}</div>
+        <p class="hint">เมื่อเปลี่ยนเป็น “จัดส่งแล้ว” หรือ “ยกเลิก” ระบบจะหยุดแจ้งเตือน PO นี้ทันที · “ล่าช้า” ยังแจ้งเตือนต่อ</p></div>` : ""}
       <div class="card"><div class="card-head"><h2>รายละเอียด</h2></div>
         <dl class="kv"><dt>ลูกค้า</dt><dd>${esc(p.customer)}</dd><dt>เลขที่ PO</dt><dd>${esc(p.poNumber)}</dd><dt>วันที่ออก PO</dt><dd>${thDate(p.poDate)}</dd>
         <dt>กำหนดส่ง</dt><dd><b>${thDate(p.deliveryDate)}</b>${p.deliveryTime ? " เวลา " + esc(p.deliveryTime) : ""}</dd><dt>ผู้รับผิดชอบ</dt><dd>${esc(p.responsible || "-")}</dd>
         <dt>Email แจ้งเตือน</dt><dd>${esc(p.recipients)}</dd><dt>หมายเหตุ</dt><dd>${esc(p.remark || "-")}</dd>
         <dt>สร้างโดย</dt><dd>${esc(p.createdBy)} · ${thDateTime(p.createdAt)}</dd>${p.shippedAt ? `<dt>จัดส่งเมื่อ</dt><dd>${thDateTime(p.shippedAt)}</dd>` : ""}</dl>
         <h3 style="margin:16px 0 8px;font-size:1rem">รายการสินค้า</h3>
-        <div class="tablewrap"><table class="t"><thead><tr><th>#</th><th>สินค้า</th><th>จำนวน</th><th>หน่วย</th></tr></thead><tbody>${p.items.map((it, k) => `<tr><td>${k + 1}</td><td>${esc(it.product)}</td><td class="num">${esc(it.qty)}</td><td>${esc(it.unit)}</td></tr>`).join("")}</tbody></table></div>
+        <div class="tablewrap"><table class="t"><thead><tr><th>#</th><th></th><th>สินค้า</th><th>จำนวน</th><th>หน่วย</th></tr></thead><tbody>${p.items.map((it, k) => `<tr><td>${k + 1}</td><td>${thumb(it.image)}</td><td>${esc(it.product)}</td><td class="num">${esc(it.qty)}</td><td>${esc(it.unit)}</td></tr>`).join("")}</tbody></table></div>
       </div>
-      <div class="card"><div class="card-head"><h2>📷 รูปถ่ายตรวจสินค้า (${photos.length})</h2></div>
-        <div class="photos" id="photos">${photos.map(f => `<div class="ph" data-fid="${esc(f.id)}"><span class="ld">กำลังโหลด…</span>${canEdit ? `<button class="x" data-del="${esc(f.id)}" aria-label="ลบรูป">✕</button>` : ""}</div>`).join("")}
-        ${canEdit ? `<button class="addph" type="button" id="dCam"><span style="font-size:1.6rem">📷</span>ถ่ายรูป</button><button class="addph" type="button" id="dPh"><span style="font-size:1.6rem">🖼</span>เลือกจากเครื่อง</button>${IS_TOUCH && HAS_WEBCAM ? `<button class="addph" type="button" id="dWeb"><span style="font-size:1.6rem">🎥</span>กล้องในเว็บ</button>` : ""}` : ""}</div>
-        <p class="hint">รูปจะถูกย่อและประทับเลข PO + วันเวลาที่มุมล่างอัตโนมัติ</p></div>
-      <div class="card"><div class="card-head"><h2>📄 ไฟล์ PO (${poFiles.length})</h2>${canEdit ? `<button class="btn btn-ghost btn-sm" id="dPo">+ แนบไฟล์</button>` : ""}</div>
-        ${poFiles.length ? `<ul class="files">${poFiles.map(f => `<li><span class="ftype ${/^image/.test(f.mime) ? "img" : ""}">${/pdf/.test(f.mime) ? "PDF" : "รูป"}</span><span class="fn">${esc(f.name)}</span><small class="muted">${thDateTime(f.uploadedAt)}</small>
+      <div class="card"><div class="card-head"><h2>📄 ไฟล์ PO (${det ? files.length : "…"})</h2>${canEdit ? `<button class="btn btn-ghost btn-sm" id="dPo">+ แนบไฟล์</button>` : ""}</div>
+        ${!det ? wait : files.length ? `<ul class="files">${files.map(f => `<li><span class="ftype ${/^image/.test(f.mime) ? "img" : ""}">${/pdf/.test(f.mime) ? "PDF" : "รูป"}</span><span class="fn">${esc(f.name)}</span><small class="muted">${thDateTime(f.uploadedAt)}</small>
           <button class="btn btn-ghost btn-sm" data-open="${esc(f.id)}">เปิด</button>${canEdit ? `<button class="btn btn-danger btn-sm" data-del="${esc(f.id)}">ลบ</button>` : ""}</li>`).join("")}</ul>` : `<p class="empty">ยังไม่มีไฟล์ PO</p>`}</div>
     </div>
     <div class="stack">
       <div class="card"><div class="card-head"><h2>🔔 รอบแจ้งเตือน Email</h2></div>
-        <ul class="sched">${det.schedule.map(s => `<li><div style="flex:1"><b>${esc(s.type)}</b><br><small class="muted">${thDate(s.dueDate)}${s.sentAt ? " · ส่ง " + thDateTime(s.sentAt) : ""}${s.error ? " · " + esc(s.error) : ""}</small></div><span class="rs rs-${esc(s.state)}">${esc(RS[s.state] || s.state)}</span></li>`).join("")}</ul>
+        ${det ? `<ul class="sched">${det.schedule.map(s => `<li><div style="flex:1"><b>${esc(s.type)}</b><br><small class="muted">${thDate(s.dueDate)}${s.sentAt ? " · ส่ง " + thDateTime(s.sentAt) : ""}${s.error ? " · " + esc(s.error) : ""}</small></div><span class="rs rs-${esc(s.state)}">${esc(RS[s.state] || s.state)}</span></li>`).join("")}</ul>` : wait}
         <p class="hint">ส่งเวลาประมาณ ${esc(S.data.settings.sendHour)}:00 น. ของวันแจ้งเตือน ถึง: ${esc(p.recipients)}</p></div>
-      <div class="card"><div class="card-head"><h2>ประวัติการส่ง Email (${det.logs.length})</h2></div>
-        ${det.logs.length ? `<ul class="timeline">${det.logs.map(l => `<li><b class="${l.result === "Success" ? "ok-t" : "bad-t"}">${esc(l.result)}</b> · ${esc(l.type)}<small>${thDateTime(l.at)} · ครั้งที่ ${esc(l.attempt)} · ${esc(l.recipients)}</small>${l.error ? `<small class="bad-t">${esc(l.error)}</small>` : ""}</li>`).join("")}</ul>` : `<p class="empty">ยังไม่มีการส่ง</p>`}</div>
+      <div class="card"><div class="card-head"><h2>ประวัติการส่ง Email${det ? ` (${det.logs.length})` : ""}</h2></div>
+        ${!det ? wait : det.logs.length ? `<ul class="timeline">${det.logs.map(l => `<li><b class="${l.result === "Success" ? "ok-t" : "bad-t"}">${esc(l.result)}</b> · ${esc(l.type)}<small>${thDateTime(l.at)} · ครั้งที่ ${esc(l.attempt)} · ${esc(l.recipients)}</small>${l.error ? `<small class="bad-t">${esc(l.error)}</small>` : ""}</li>`).join("")}</ul>` : `<p class="empty">ยังไม่มีการส่ง</p>`}</div>
       <div class="card"><div class="card-head"><h2>ประวัติการเปลี่ยนแปลง</h2></div>
-        ${det.history.length ? `<ul class="timeline">${det.history.map(h => `<li><b>${esc(h.action)}</b>${h.field ? " · " + esc(h.field) : ""}${h.oldValue || h.newValue ? `<small>${h.oldValue ? esc(h.oldValue) + " → " : ""}${esc(h.newValue)}</small>` : ""}<small>${esc(h.user)} · ${thDateTime(h.at)}</small></li>`).join("")}</ul>` : `<p class="empty">-</p>`}</div>
+        ${!det ? wait : det.history.length ? `<ul class="timeline">${det.history.map(h => `<li><b>${esc(h.action)}</b>${h.field ? " · " + esc(h.field) : ""}${h.oldValue || h.newValue ? `<small>${h.oldValue ? esc(ST_SHORT[h.oldValue] || h.oldValue) + " → " : ""}${esc(ST_SHORT[h.newValue] || h.newValue)}</small>` : ""}<small>${esc(h.user)} · ${thDateTime(h.at)}</small></li>`).join("")}</ul>` : `<p class="empty">-</p>`}</div>
     </div>
   </div>`;
-  // load photo thumbnails lazily
-  $$(".ph[data-fid]", m).forEach(async el => {
-    try { const url = await fileUrl(el.dataset.fid); el.querySelector(".ld").remove(); el.insertAdjacentHTML("afterbegin", `<img src="${url}" alt="รูปถ่ายตรวจสินค้า">`); }
-    catch (e) { el.querySelector(".ld").textContent = "โหลดรูปไม่ได้"; }
-  });
   m.onclick = async e => {
-    const img = e.target.closest(".ph img");
-    if (img) { modal(`<div class="lightbox"><img src="${img.src}" alt=""></div><div class="acts"><button class="btn btn-ghost" data-close>ปิด</button></div>`, true); return; }
     const op = e.target.closest("[data-open]");
     if (op) { loading(true, "กำลังเปิดไฟล์…"); try { const url = await fileUrl(op.dataset.open); window.open(url, "_blank"); } catch (er) { toast(er.message, true); } loading(false); return; }
     const del = e.target.closest("[data-del]");
     if (del && await confirmBox("ลบไฟล์นี้?", "ไฟล์จะถูกย้ายไปถังขยะใน Google Drive (กู้คืนได้ภายใน 30 วัน)", "ลบ", true)) {
-      loading(true, "กำลังลบ…"); try { await api("deleteFile", { id: del.dataset.del }); toast("ลบแล้ว"); S.data.photoCounts = null; await reload(); route(); } catch (er) { toast(er.message, true); } loading(false); return;
+      loading(true, "กำลังลบ…"); try { await api("deleteFile", { id: del.dataset.del }); toast("ลบแล้ว"); await renderDetail(m, p.id); reload().catch(() => {}); } catch (er) { toast(er.message, true); } loading(false); return;
     }
     const st = e.target.closest("[data-st]");
-    if (st && st.dataset.st !== p.status) changeStatus(p, st.dataset.st, photos.length);
+    if (st && st.dataset.st !== p.status) changeStatus(p, st.dataset.st);
   };
-  const uploadNow = async items => {
-    for (let k = 0; k < items.length; k++) {
-      loading(true, `กำลังอัปโหลด ${k + 1}/${items.length}…`);
-      try { await api("uploadFile", Object.assign({ poId: p.id }, items[k])); } catch (er) { toast("อัปโหลดไม่สำเร็จ: " + er.message, true); }
+  poFileTarget = async files => {
+    const arr = []; for (const f of files) { try { arr.push(await readPoFile(f)); } catch (er) { toast(er.message, true); } }
+    for (let k = 0; k < arr.length; k++) {
+      loading(true, `กำลังอัปโหลด ${k + 1}/${arr.length}…`);
+      try { await api("uploadFile", Object.assign({ poId: p.id }, arr[k])); } catch (er) { toast("อัปโหลดไม่สำเร็จ: " + er.message, true); }
     }
-    loading(false); await reload(); route(); toast("อัปโหลดแล้ว");
+    loading(false); if (arr.length) { toast("อัปโหลดแล้ว"); await renderDetail(m, p.id); reload().catch(() => {}); }
   };
-  photoTarget = async files => { const arr = []; for (const f of files) { try { const ph = await processPhoto(f, p.poNumber); arr.push({ kind: "photo", name: ph.name, data: ph.dataUrl }); } catch (er) { toast("เปิดรูปไม่ได้", true); } } if (arr.length) uploadNow(arr); };
-  poFileTarget = async files => { const arr = []; for (const f of files) { try { arr.push(await readPoFile(f)); } catch (er) { toast(er.message, true); } } if (arr.length) uploadNow(arr); };
-  if (canEdit) {
-    $("#dCam").onclick = () => takePhoto();
-    $("#dPh").onclick = () => $("#phInput").click();
-    if ($("#dWeb")) $("#dWeb").onclick = () => openCamera();
-    $("#dPo").onclick = () => $("#poFileInput").click();
-  }
+  if (canEdit) $("#dPo").onclick = () => $("#poFileInput").click();
   if ($("#delPo")) $("#delPo").onclick = async () => {
     if (!(await confirmBox("ลบ PO " + p.poNumber + "?", "PO จะถูกซ่อนจากระบบและหยุดแจ้งเตือน (ผู้ดูแลกู้คืนได้จาก Google Sheet)", "ลบ PO", true))) return;
-    loading(true); try { await api("deletePO", { id: p.id }); await reload(); location.hash = "#/pos"; toast("ลบ PO แล้ว"); } catch (er) { toast(er.message, true); } loading(false);
+    loading(true); try { await api("deletePO", { id: p.id }); S.data.pos = S.data.pos.filter(x => x.id !== p.id); location.hash = "#/pos"; toast("ลบ PO แล้ว"); reload().catch(() => {}); } catch (er) { toast(er.message, true); } loading(false);
   };
-  void base;
 }
-async function changeStatus(p, st, nPhotos) {
+async function changeStatus(p, st) {
   let note = "";
-  if (st === "shipped" && !nPhotos) {
-    const must = String(S.data.settings.requirePhotoOnShip) === "true";
-    if (must) { toast("ต้องแนบรูปถ่ายอย่างน้อย 1 รูปก่อนเปลี่ยนเป็น Shipped", true); return; }
-    if (!(await confirmBox("ยังไม่มีรูปถ่ายตรวจสินค้า", "แนะนำให้ถ่ายรูปสินค้าก่อนจัดส่ง ต้องการเปลี่ยนเป็น Shipped เลยหรือไม่?", "เปลี่ยนเป็น Shipped"))) return;
-  } else if (st === "cancelled" || st === "delayed") {
+  if (st === "cancelled" || st === "delayed") {
     const ok = await new Promise(res => {
-      modal(`<h2>เปลี่ยนเป็น ${esc(ST_SHORT[st])}</h2><label class="lb" for="stNote">เหตุผล / หมายเหตุ</label><textarea class="inp" id="stNote" rows="3"></textarea>
+      modal(`<h2>เปลี่ยนเป็น “${esc(ST_SHORT[st])}”</h2><label class="lb" for="stNote">เหตุผล / หมายเหตุ</label><textarea class="inp" id="stNote" rows="3"></textarea>
         <div class="acts"><button class="btn btn-ghost" id="nNo">ยกเลิก</button><button class="btn btn-primary" id="nYes">ยืนยัน</button></div>`);
       $("#nNo").onclick = () => { closeModal(); res(false); };
       $("#nYes").onclick = () => { note = $("#stNote").value.trim(); closeModal(); res(true); };
@@ -514,7 +617,7 @@ async function changeStatus(p, st, nPhotos) {
     if (!ok) return;
   }
   loading(true, "กำลังเปลี่ยนสถานะ…");
-  try { await api("setStatus", { id: p.id, status: st, version: p.version, note }); await reload(); route(); toast("เปลี่ยนสถานะเป็น " + ST_SHORT[st]); }
+  try { const r = await api("setStatus", { id: p.id, status: st, version: p.version, note }); upsertPo(r.po); toast("เปลี่ยนสถานะเป็น " + ST_SHORT[st]); loading(false); await renderDetail($("#main"), p.id); reload().then(() => { $("#openBadge").textContent = S.data.pos.filter(x => !CLOSED[x.status]).length; }).catch(() => {}); return; }
   catch (e) { toast(e.message, true); }
   loading(false);
 }
@@ -526,30 +629,10 @@ async function fileUrl(id) {
   return (S.cache[id] = URL.createObjectURL(new Blob([arr], { type: r.mime })));
 }
 
-/* ---------- photos & files ---------- */
-let photoTarget = null, poFileTarget = null, camStream = null;
-function takePhoto() { if (!IS_TOUCH && HAS_WEBCAM) openCamera(); else $("#camInput").click(); }
-$("#camInput").addEventListener("change", e => { if (photoTarget && e.target.files.length) photoTarget(Array.from(e.target.files)); e.target.value = ""; });
-$("#phInput").addEventListener("change", e => { if (photoTarget && e.target.files.length) photoTarget(Array.from(e.target.files).filter(f => /^image\//.test(f.type) || /\.(jpe?g|png|heic|webp)$/i.test(f.name))); e.target.value = ""; });
+/* ---------- PO files ---------- */
+let poFileTarget = null;
 $("#poFileInput").addEventListener("change", e => { if (poFileTarget && e.target.files.length) poFileTarget(Array.from(e.target.files)); e.target.value = ""; });
 function loadImage(file) { return new Promise((res, rej) => { const u = URL.createObjectURL(file); const im = new Image(); im.onload = () => { res(im); URL.revokeObjectURL(u); }; im.onerror = () => { rej(new Error("อ่านรูปไม่ได้")); URL.revokeObjectURL(u); }; im.src = u; }); }
-async function processPhoto(file, poNumber) {
-  const im = await loadImage(file);
-  const max = 1600, r = Math.min(1, max / Math.max(im.naturalWidth, im.naturalHeight));
-  const w = Math.round(im.naturalWidth * r), h = Math.round(im.naturalHeight * r);
-  const c = document.createElement("canvas"); c.width = w; c.height = h;
-  const x = c.getContext("2d"); x.drawImage(im, 0, 0, w, h);
-  const d = new Date(); const fs = Math.max(16, Math.round(w / 38));
-  const stamp = new Intl.DateTimeFormat("th-TH", { timeZone: TZ, dateStyle: "short", timeStyle: "medium" }).format(d);
-  const text = `${poNumber ? "PO " + poNumber + " · " : ""}${stamp}`;
-  x.font = `600 ${fs}px "IBM Plex Sans Thai", sans-serif`;
-  const tw = x.measureText(text).width, pad = fs * .6;
-  x.fillStyle = "rgba(11,79,58,.78)"; x.fillRect(w - tw - pad * 3, h - fs - pad * 3, tw + pad * 2, fs + pad * 2);
-  x.fillStyle = "#fff"; x.textBaseline = "middle"; x.fillText(text, w - tw - pad * 2, h - fs / 2 - pad * 2);
-  const dataUrl = c.toDataURL("image/jpeg", .82);
-  const ts = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }).format(d).replace(/[^0-9]/g, "");
-  return { dataUrl, name: `photo-${(poNumber || "po").replace(/[^\w-]/g, "_")}-${ts}.jpg` };
-}
 async function readPoFile(f) {
   if (f.size > 15 * 1024 * 1024) throw new Error(`${f.name} ใหญ่เกิน 15 MB`);
   if (!/pdf|image/.test(f.type) && !/\.(pdf|jpe?g|png)$/i.test(f.name)) throw new Error(`${f.name}: รองรับเฉพาะ PDF หรือรูปภาพ`);
@@ -562,44 +645,6 @@ async function readPoFile(f) {
   const data = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => rej(new Error("อ่านไฟล์ไม่ได้")); fr.readAsDataURL(f); });
   return { kind: "po", name: f.name, data: f.type ? data : data.replace(/^data:[^;]*;/, "data:application/pdf;") };
 }
-let camFacing = "environment";
-async function openCamera() {
-  const shots = [];
-  modal(`<h2>ถ่ายรูปตรวจสินค้า</h2><div class="cam"><video id="camVideo" autoplay playsinline muted></video><div class="flash" id="camFlash"></div></div>
-    <p class="hint" id="camMsg" style="margin-top:8px">กำลังเปิดกล้อง… ถ้าเบราว์เซอร์ถาม ให้กด “อนุญาต”</p>
-    <div class="camacts"><button class="btn btn-ghost" type="button" id="camFlip" hidden>สลับกล้อง</button>
-    <button class="shutter" type="button" id="camSnap" aria-label="ถ่ายรูป" disabled></button>
-    <button class="btn btn-primary" type="button" id="camDone">เสร็จ</button></div>`);
-  $("#camSnap").onclick = async () => {
-    const v = $("#camVideo"); if (!v || !v.videoWidth) return;
-    const c = document.createElement("canvas"); c.width = v.videoWidth; c.height = v.videoHeight; c.getContext("2d").drawImage(v, 0, 0);
-    const f = $("#camFlash"); f.classList.add("on"); setTimeout(() => f.classList.remove("on"), 30);
-    shots.push(await new Promise(r => c.toBlob(r, "image/jpeg", .92)));
-    $("#camMsg").textContent = `ถ่ายแล้ว ${shots.length} รูป ถ่ายต่อได้ หรือกด “เสร็จ”`;
-  };
-  $("#camDone").onclick = () => { closeModal(); if (shots.length && photoTarget) photoTarget(shots); };
-  $("#camFlip").onclick = () => { camFacing = camFacing === "environment" ? "user" : "environment"; startCamera(); };
-  await startCamera();
-}
-async function startCamera() {
-  stopCamera();
-  const msg = $("#camMsg");
-  try {
-    camStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: camFacing }, width: { ideal: 1920 }, height: { ideal: 1440 } } });
-    const v = $("#camVideo"); if (!v) { stopCamera(); return; }
-    v.srcObject = camStream; await v.play().catch(() => {});
-    $("#camSnap").disabled = false; msg.textContent = "กดปุ่มวงกลมเพื่อถ่าย";
-    try { const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "videoinput"); $("#camFlip").hidden = cams.length < 2; } catch (e) {}
-  } catch (err) {
-    const n = err && err.name;
-    msg.textContent = n === "NotAllowedError" || n === "SecurityError" ? "เบราว์เซอร์ไม่ได้อนุญาตให้ใช้กล้อง: กดไอคอนแม่กุญแจ/กล้องที่แถบที่อยู่ แล้วเลือก “อนุญาต”"
-      : n === "NotFoundError" || n === "OverconstrainedError" ? "ไม่พบกล้องในเครื่องนี้ ใช้ปุ่ม “เลือกจากเครื่อง” แทน"
-      : n === "NotReadableError" ? "กล้องถูกโปรแกรมอื่นใช้อยู่ ปิดโปรแกรมนั้นแล้วลองใหม่" : "เปิดกล้องไม่ได้ (" + (n || err) + ")";
-    msg.classList.add("warnhint");
-  }
-}
-function stopCamera() { if (camStream) { camStream.getTracks().forEach(t => t.stop()); camStream = null; } }
-document.addEventListener("visibilitychange", () => { if (document.hidden && camStream) closeModal(); });
 
 /* ---------- logs ---------- */
 async function renderLogs(m) {
@@ -653,7 +698,7 @@ async function renderSettings(m) {
       <div class="full"><label class="lb" for="s_cc">Email ที่ได้รับทุกการแจ้งเตือน (CC)</label><input class="inp" id="s_cc" value="${esc(st.ccAll)}" placeholder="เช่น หัวหน้าทีม คั่นด้วย ,"></div>
       <div><label class="lb" for="s_soon">ถือว่า "ใกล้กำหนด" เมื่อเหลือไม่เกิน (วัน)</label><input class="inp" id="s_soon" type="number" min="1" max="30" value="${esc(st.dueSoonDays)}"></div>
       <div><label class="lb" for="s_url">ลิงก์หน้าเว็บ (ใช้ในปุ่มใน Email)</label><input class="inp" id="s_url" value="${esc(st.appUrl || location.href.replace(/#.*$/, ""))}"></div>
-      <div class="full"><label class="row" style="margin-top:12px"><input type="checkbox" id="s_photo" ${String(st.requirePhotoOnShip) === "true" ? "checked" : ""}> บังคับแนบรูปถ่ายอย่างน้อย 1 รูปก่อนเปลี่ยนเป็น Shipped</label></div>
+      <div class="full"><label class="lb" for="s_prod">Google Sheet สินค้า (ID ของไฟล์ QC เช็คสินค้าก่อนจัดส่ง)</label><input class="inp" id="s_prod" value="${esc(st.productSheetId)}" placeholder="เว้นว่าง = ใช้ไฟล์ QC เดิม"><p class="hint">ระบบอ่านชื่อสินค้าและรูปจากแท็บ Products ของไฟล์นี้ (อัปเดตทุก 10 นาที)</p></div>
       <div><label class="lb">Timezone</label><input class="inp" value="Asia/Bangkok (UTC+7)" disabled></div>
       <div><label class="lb" for="s_keep">เก็บไฟล์สำรองย้อนหลัง (ชุด)</label><input class="inp" id="s_keep" type="number" min="3" max="365" value="${esc(st.backupKeep)}"></div>
       <div><label class="lb" for="s_gid">Google Client ID (ปุ่มเข้าสู่ระบบด้วย Google)</label><input class="inp" id="s_gid" value="${esc(st.googleClientId)}" placeholder="xxxx.apps.googleusercontent.com"></div>
@@ -664,7 +709,7 @@ async function renderSettings(m) {
       e.preventDefault(); $("#gErr").textContent = "";
       try {
         const r = await api("saveSettings", { settings: { reminderOffsets: $("#s_off").value, sendHour: $("#s_hour").value, senderName: $("#s_name").value, replyTo: $("#s_reply").value,
-          ccAll: $("#s_cc").value, dueSoonDays: $("#s_soon").value, appUrl: $("#s_url").value.trim(), requirePhotoOnShip: $("#s_photo").checked ? "true" : "false", backupKeep: $("#s_keep").value, googleClientId: $("#s_gid").value.trim(), allowedDomain: $("#s_dom").value.trim() } });
+          ccAll: $("#s_cc").value, dueSoonDays: $("#s_soon").value, appUrl: $("#s_url").value.trim(), productSheetId: $("#s_prod").value.trim(), backupKeep: $("#s_keep").value, googleClientId: $("#s_gid").value.trim(), allowedDomain: $("#s_dom").value.trim() } });
         Object.assign(S.data.settings, r.settings); toast("บันทึกการตั้งค่าแล้ว");
       } catch (er) { $("#gErr").textContent = er.message; }
     };
@@ -673,7 +718,7 @@ async function renderSettings(m) {
     const isC = kind === "customers", list = S.data[kind], action = isC ? "saveCustomer" : "savePerson";
     out.innerHTML = `<div class="card"><div class="card-head"><h2>${isC ? "รายชื่อลูกค้า" : "ผู้รับผิดชอบ"}</h2><button class="btn btn-primary btn-sm" id="rAdd">+ เพิ่ม</button></div>
       ${list.length ? `<div class="tablewrap"><table class="t"><thead><tr><th>ชื่อ</th><th>${isC ? "Email แจ้งเตือนเริ่มต้น" : "Email"}</th><th>สถานะ</th><th></th></tr></thead><tbody>
-      ${list.map(x => `<tr><td><b>${esc(x.name)}</b></td><td class="prod">${esc(isC ? x.emails : x.email) || "-"}</td><td>${x.active ? `<span class="ok-t">ใช้งาน</span>` : `<span class="muted">ปิด</span>`}</td><td><button class="btn btn-ghost btn-sm" data-ed="${esc(x.id)}">แก้ไข</button></td></tr>`).join("")}</tbody></table></div>` : `<p class="empty">ยังไม่มีข้อมูล</p>`}
+      ${list.map(x => `<tr><td><b>${esc(x.name)}</b></td><td class="prod">${esc(isC ? x.emails : x.email) || "-"}</td><td>${x.active ? `<span class="ok-t">ใช้งาน</span>` : `<span class="muted">ปิด</span>`}</td><td class="nowrap"><button class="btn btn-ghost btn-sm" data-ed="${esc(x.id)}">แก้ไข</button>${isC ? "" : ` <button class="btn btn-danger btn-sm" data-rm="${esc(x.id)}">ลบ</button>`}</td></tr>`).join("")}</tbody></table></div>` : `<p class="empty">ยังไม่มีข้อมูล</p>`}
       <p class="hint">${isC ? "Email เริ่มต้นจะถูกเติมให้อัตโนมัติเมื่อเลือกลูกค้าตอนสร้าง PO · เพิ่มลูกค้ารายใหม่ได้ตลอด" : "Email ผู้รับผิดชอบจะถูกเติมในรายชื่อผู้รับแจ้งเตือนอัตโนมัติ"}</p></div>`;
     const edit = x => {
       x = x || { name: "", emails: "", email: "", active: true };
@@ -689,6 +734,11 @@ async function renderSettings(m) {
     };
     $("#rAdd").onclick = () => edit(null);
     $$("[data-ed]", out).forEach(b => b.onclick = () => edit(list.find(x => x.id === b.dataset.ed)));
+    $$("[data-rm]", out).forEach(b => b.onclick = async () => {
+      const x = list.find(y => y.id === b.dataset.rm);
+      if (!(await confirmBox("ลบ " + x.name + "?", "ลบออกจากรายชื่อผู้รับผิดชอบ PO เดิมยังแสดงชื่อเดิมอยู่ และ Email ใน PO เดิมไม่เปลี่ยน", "ลบ", true))) return;
+      loading(true, "กำลังลบ…"); try { await api("deletePerson", { id: x.id }); S.data.people = S.data.people.filter(y => y.id !== x.id); refList(kind); toast("ลบแล้ว"); reload().catch(() => {}); } catch (er) { toast(er.message, true); } loading(false);
+    });
   }
   async function users() {
     out.innerHTML = `<div class="card empty">กำลังโหลด…</div>`;
@@ -747,5 +797,4 @@ async function renderSettings(m) {
 
 /* ---------- go ---------- */
 $$(".appver").forEach(e => e.textContent = APP_VERSION);
-if (/\bLine\/|FBAN|FBAV|FB_IAB|Instagram/i.test(navigator.userAgent)) setTimeout(() => toast("แนะนำให้เปิดลิงก์นี้ใน Chrome หรือ Safari เพื่อใช้กล้องได้ปกติ"), 800);
 start();
