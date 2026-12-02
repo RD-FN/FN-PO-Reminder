@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@500;600;700&family=IBM+Plex+Sans+Thai:wght@400;500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="assets/style.css?v=1.0.0">
+<link rel="stylesheet" href="assets/style.css?v=1.1.0">
 </head>
 <body>
 
@@ -20,9 +20,14 @@
       <div class="logo" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#0b4f3a" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="m9 15 2 2 4-4"/></svg></div>
       <div><h1>FN PO Reminder</h1><p>ระบบติดตามและแจ้งเตือนกำหนดส่ง PO</p></div>
     </div>
+    <h2 id="authTitle">เข้าสู่ระบบ</h2>
+    <p class="hint" id="authHint"></p>
+    <div id="gWrap" hidden>
+      <div id="gBtn" class="gbtn"></div>
+      <p class="err" id="gErr" role="alert"></p>
+      <button type="button" class="linkbtn" id="pwToggle">เข้าด้วยชื่อผู้ใช้และรหัสผ่าน (สำรอง)</button>
+    </div>
     <form id="loginForm" autocomplete="on">
-      <h2 id="authTitle">เข้าสู่ระบบ</h2>
-      <p class="hint" id="authHint"></p>
       <div id="setupFields" hidden>
         <label class="lb" for="suName">ชื่อที่แสดง</label><input class="inp" id="suName" autocomplete="name">
         <label class="lb" for="suEmail">Email</label><input class="inp" id="suEmail" type="email" autocomplete="email">
@@ -79,7 +84,8 @@
 <input type="file" id="phInput" accept="image/*" multiple hidden>
 <input type="file" id="poFileInput" accept="application/pdf,image/*" multiple hidden>
 
-<script src="config.js?v=1.0.0"></script>
-<script src="assets/app.js?v=1.0.0"></script>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script src="config.js?v=1.1.0"></script>
+<script src="assets/app.js?v=1.1.0"></script>
 </body>
 </html>
