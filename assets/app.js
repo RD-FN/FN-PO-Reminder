@@ -1,7 +1,11 @@
 /* FN PO Reminder — frontend (GitHub Pages) → Google Apps Script backend */
 "use strict";
-const APP_VERSION = "1.1.0";
+const APP_VERSION = "1.1.1";
 const CHANGELOG = [
+  { v: "1.1.1", date: "2026-12-02", items: [
+    "ปุ่มรูปตาแสดง/ซ่อนรหัสผ่านทุกช่อง",
+    "ชื่อผู้ใช้สั้นได้ 2 ตัว (เช่น rd) และแจ้งเงื่อนไขชัดขึ้น"
+  ] },
   { v: "1.1.0", date: "2026-12-02", items: [
     "เข้าสู่ระบบด้วยบัญชี Google (@foodlenoodle.com) ไม่ต้องจำรหัสผ่าน",
     "ยังเข้าด้วยชื่อผู้ใช้และรหัสผ่านได้เป็นทางสำรอง",
@@ -54,7 +58,20 @@ const chip = s => `<span class="chip st-${esc(s)}">${esc(ST_SHORT[s] || s)}</spa
 const itemsLine = p => (p.items || []).map(i => `${i.product} ${i.qty} ${i.unit}`.trim()).join(", ");
 function toast(msg, bad) { const t = $("#toast"); t.textContent = msg; t.classList.toggle("bad", !!bad); t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), bad ? 5000 : 2600); }
 function loading(on, text) { $("#loading").hidden = !on; if (text) $("#loadingText").textContent = text; }
-function modal(html, wide) { $("#modalCard").innerHTML = html; $("#modalCard").classList.toggle("wide", !!wide); $("#modal").hidden = false; const f = $("#modalCard input,#modalCard select,#modalCard textarea,#modalCard button"); if (f && !IS_TOUCH) f.focus(); }
+const EYE_ON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const EYE_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l18 18"/><path d="M10.6 5.1A10.8 10.8 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.1M6.6 6.6C3.9 8.4 2 12 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>';
+/** ใส่ปุ่มรูปตาให้ทุกช่องรหัสผ่าน เพื่อดูสิ่งที่พิมพ์ */
+function eyeify(root = document) {
+  $$('input[type="password"]', root).forEach(inp => {
+    if (inp.dataset.eye) return; inp.dataset.eye = "1";
+    const w = document.createElement("span"); w.className = "pwwrap";
+    inp.parentNode.insertBefore(w, inp); w.appendChild(inp);
+    const b = document.createElement("button"); b.type = "button"; b.className = "eye"; b.innerHTML = EYE_ON; b.setAttribute("aria-label", "แสดงรหัสผ่าน"); b.title = "แสดงรหัสผ่าน";
+    b.onclick = () => { const show = inp.type === "password"; inp.type = show ? "text" : "password"; b.innerHTML = show ? EYE_OFF : EYE_ON; b.setAttribute("aria-label", show ? "ซ่อนรหัสผ่าน" : "แสดงรหัสผ่าน"); b.title = b.getAttribute("aria-label"); inp.focus(); };
+    w.appendChild(b);
+  });
+}
+function modal(html, wide) { $("#modalCard").innerHTML = html; $("#modalCard").classList.toggle("wide", !!wide); $("#modal").hidden = false; eyeify($("#modalCard")); const f = $("#modalCard input,#modalCard select,#modalCard textarea,#modalCard button"); if (f && !IS_TOUCH) f.focus(); }
 function closeModal() { stopCamera(); $("#modal").hidden = true; $("#modalCard").innerHTML = ""; }
 $("#modal").addEventListener("click", e => { if (e.target.id === "modal" || e.target.closest("[data-close]")) closeModal(); });
 document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#modal").hidden) closeModal(); });
@@ -95,7 +112,8 @@ async function showAuth() {
   const hasG = !!gid;
   $("#gWrap").hidden = !hasG;
   $("#loginForm").hidden = hasG;
-  $("#setupFields").hidden = $("#setupFields2").hidden = !setupMode;
+  $("#setupFields").hidden = $("#setupFields2").hidden = $("#userHint").hidden = !setupMode;
+  eyeify($("#loginForm"));
   $("#authTitle").textContent = hasG ? "เข้าสู่ระบบ" : setupMode ? "สร้างบัญชีผู้ดูแลระบบคนแรก" : "เข้าสู่ระบบ";
   $("#authHint").textContent = hasG ? `ใช้บัญชี Google ของบริษัท (@${p.allowedDomain || "foodlenoodle.com"})` : setupMode ? "ระบบยังไม่มีผู้ใช้ บัญชีแรกจะเป็นผู้ดูแล (admin) รหัสผ่านอย่างน้อย 8 ตัว" : "";
   $("#authBtn").textContent = setupMode ? "สร้างบัญชีและเข้าสู่ระบบ" : "เข้าสู่ระบบ";
@@ -122,7 +140,8 @@ $("#pwToggle").addEventListener("click", () => { const f = $("#loginForm"); f.hi
 $("#loginForm").addEventListener("submit", async e => {
   e.preventDefault();
   $("#authErr").textContent = "";
-  const username = $("#lgUser").value.trim(), password = $("#lgPass").value;
+  const username = $("#lgUser").value.trim().toLowerCase(), password = $("#lgPass").value;
+  if (setupMode && !/^[a-z0-9._-]{2,32}$/.test(username)) { $("#authErr").textContent = "ชื่อผู้ใช้ต้องเป็นอักษรอังกฤษ ตัวเลข หรือ . _ - ยาว 2-32 ตัว (ไม่มีเว้นวรรค/ภาษาไทย)"; return; }
   try {
     let r;
     if (setupMode) {
