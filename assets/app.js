@@ -1,7 +1,11 @@
 /* FN PO โมเดิร์นเทรด (PO Reminder) — frontend (GitHub Pages) → Google Apps Script backend */
 "use strict";
-const APP_VERSION = "1.2.0";
+const APP_VERSION = "1.3.0";
 const CHANGELOG = [
+  { v: "1.3.0", date: "2026-12-02", items: [
+    "ลูกค้าเลือก \"อื่นๆ (ระบุ)\" แล้วพิมพ์ชื่อเองได้ ระบบเพิ่มเข้ารายชื่อลูกค้าให้อัตโนมัติ",
+    "ส่ง Email แจ้ง PO ใหม่ทันทีหลังบันทึก (เปิด/ปิดได้ที่ ตั้งค่า > การแจ้งเตือน)"
+  ] },
   { v: "1.2.0", date: "2026-12-02", items: [
     "เปลี่ยนชื่อเป็น FN PO โมเดิร์นเทรด (เฉพาะลูกค้าโมเดิร์นเทรด)",
     "สถานะเหลือ 4 แบบ: New PO, จัดส่งแล้ว, ล่าช้า, ยกเลิก",
@@ -433,7 +437,8 @@ function renderForm(m, id) {
       <ul class="files" id="pendList" style="margin-top:8px"></ul></div>`}
     <div class="card"><div class="card-head"><h2>ข้อมูล PO</h2></div>
       <div class="grid2">
-        <div><label class="lb" for="f_cust">ลูกค้า <span class="req">*</span></label><select class="inp" id="f_cust" required><option value="">— เลือกลูกค้า —</option>${custOpts}</select></div>
+        <div><label class="lb" for="f_cust">ลูกค้า <span class="req">*</span></label><select class="inp" id="f_cust" required><option value="">— เลือกลูกค้า —</option>${custOpts}<option value="__other">อื่นๆ (ระบุ)</option></select>
+          <input class="inp" id="f_custOther" placeholder="พิมพ์ชื่อลูกค้า" autocomplete="off" style="margin-top:8px" hidden aria-label="ชื่อลูกค้า (อื่นๆ)"></div>
         <div><label class="lb" for="f_no">เลขที่ PO <span class="req">*</span></label><input class="inp" id="f_no" value="${esc(v.poNumber)}" required autocomplete="off"><p class="hint warnhint" id="dupHint" hidden></p></div>
         <div><label class="lb" for="f_podate">วันที่ออก PO</label><input class="inp" type="date" id="f_podate" value="${esc(v.poDate)}"></div>
         <div class="grid2" style="gap:0 10px"><div><label class="lb" for="f_due">กำหนดส่ง <span class="req">*</span></label><input class="inp" type="date" id="f_due" value="${esc(v.deliveryDate)}" required></div>
@@ -478,7 +483,7 @@ function renderForm(m, id) {
     const first = $$(".itemrow .i-q", itemsEl).find(i => !i.value); if (first && !IS_TOUCH) first.focus();
   };
   const fillEmails = list => { const cur = $("#f_rcp").value.split(/[,;\s]+/).filter(Boolean); list.split(/[,;\s]+/).filter(Boolean).forEach(e => { if (!cur.includes(e)) cur.push(e); }); $("#f_rcp").value = cur.join(", "); };
-  const onCust = () => { const c = d.customers.find(x => x.id === $("#f_cust").value); if (c && c.emails) fillEmails(c.emails); checkDup(); };
+  const onCust = () => { const other = $("#f_cust").value === "__other"; $("#f_custOther").hidden = !other; if (other) { if (!IS_TOUCH) $("#f_custOther").focus(); return; } const c = d.customers.find(x => x.id === $("#f_cust").value); if (c && c.emails) fillEmails(c.emails); checkDup(); };
   $("#f_cust").onchange = onCust;
   $("#f_resp").onchange = e => { const c = d.people.find(x => x.id === e.target.value); if (c && c.email) fillEmails(c.email); };
   const checkDup = () => { const no = $("#f_no").value.trim().toLowerCase(); const dup = no && d.pos.find(x => x.poNumber.toLowerCase() === no && x.customerId === $("#f_cust").value && (!p || x.id !== p.id)); const h = $("#dupHint"); h.hidden = !dup; if (dup) h.innerHTML = `มี PO เลขนี้ในระบบแล้ว · <a href="#/po/${encodeURIComponent(dup.id)}">เปิดดู</a>`; };
@@ -513,9 +518,10 @@ function renderForm(m, id) {
   $("#poForm").onsubmit = async e => {
     e.preventDefault();
     const items = $$(".itemrow", itemsEl).map(r => ({ product: r.querySelector(".i-p").value.trim(), qty: r.querySelector(".i-q").value.trim(), unit: r.querySelector(".i-u").value.trim(), image: r.dataset.image || "" })).filter(i => i.product);
-    const po = { id: p && p.id, version: p && p.version, customerId: $("#f_cust").value, poNumber: $("#f_no").value.trim(), poDate: $("#f_podate").value, deliveryDate: $("#f_due").value,
+    const other = $("#f_cust").value === "__other", customerName = $("#f_custOther").value.trim();
+    const po = { id: p && p.id, version: p && p.version, customerId: other ? "" : $("#f_cust").value, customerName: other ? customerName : "", poNumber: $("#f_no").value.trim(), poDate: $("#f_podate").value, deliveryDate: $("#f_due").value,
       deliveryTime: $("#f_time").value, items, responsibleId: $("#f_resp").value, recipients: $("#f_rcp").value, remark: $("#f_rm").value.trim() };
-    const err = !po.customerId ? "กรุณาเลือกลูกค้า" : !po.poNumber ? "กรุณาใส่เลขที่ PO" : !po.deliveryDate ? "กรุณาใส่วันกำหนดส่ง" : !items.length ? "กรุณาใส่รายการสินค้าอย่างน้อย 1 รายการ" : !po.recipients.trim() ? "กรุณาใส่ Email ผู้รับแจ้งเตือน" : "";
+    const err = other && !customerName ? "กรุณาพิมพ์ชื่อลูกค้า (อื่นๆ)" : !other && !po.customerId ? "กรุณาเลือกลูกค้า" : !po.poNumber ? "กรุณาใส่เลขที่ PO" : !po.deliveryDate ? "กรุณาใส่วันกำหนดส่ง" : !items.length ? "กรุณาใส่รายการสินค้าอย่างน้อย 1 รายการ" : !po.recipients.trim() ? "กรุณาใส่ Email ผู้รับแจ้งเตือน" : "";
     $("#formErr").textContent = err; if (err) return;
     if (!p && po.deliveryDate < todayYmd() && !(await confirmBox("กำหนดส่งเป็นวันที่ผ่านมาแล้ว", `วันกำหนดส่ง ${thDate(po.deliveryDate)} ผ่านมาแล้ว ระบบจะไม่ส่งแจ้งเตือนให้ PO นี้ ต้องการบันทึกต่อหรือไม่?`, "บันทึกต่อ")))
       return;
@@ -529,7 +535,7 @@ function renderForm(m, id) {
       }
       pendingUploads = [];
       upsertPo(saved);
-      toast(p ? "บันทึกการแก้ไขแล้ว" : "บันทึก PO แล้ว");
+      toast(p ? "บันทึกการแก้ไขแล้ว" : saved.notified === "sent" ? "บันทึก PO แล้ว · ส่ง Email แจ้ง PO ใหม่แล้ว" : saved.notified === "failed" ? "บันทึก PO แล้ว · ส่ง Email แจ้ง PO ใหม่ไม่สำเร็จ ระบบจะลองส่งใหม่อัตโนมัติ" : "บันทึก PO แล้ว", saved.notified === "failed");
       location.hash = "#/po/" + encodeURIComponent(saved.id);
       reload().catch(() => {});
     } catch (e3) { $("#formErr").textContent = e3.message; }
@@ -699,6 +705,7 @@ async function renderSettings(m) {
       <div><label class="lb" for="s_soon">ถือว่า "ใกล้กำหนด" เมื่อเหลือไม่เกิน (วัน)</label><input class="inp" id="s_soon" type="number" min="1" max="30" value="${esc(st.dueSoonDays)}"></div>
       <div><label class="lb" for="s_url">ลิงก์หน้าเว็บ (ใช้ในปุ่มใน Email)</label><input class="inp" id="s_url" value="${esc(st.appUrl || location.href.replace(/#.*$/, ""))}"></div>
       <div class="full"><label class="lb" for="s_prod">Google Sheet สินค้า (ID ของไฟล์ QC เช็คสินค้าก่อนจัดส่ง)</label><input class="inp" id="s_prod" value="${esc(st.productSheetId)}" placeholder="เว้นว่าง = ใช้ไฟล์ QC เดิม"><p class="hint">ระบบอ่านชื่อสินค้าและรูปจากแท็บ Products ของไฟล์นี้ (อัปเดตทุก 10 นาที)</p></div>
+      <div class="full"><label class="row" style="margin-top:12px"><input type="checkbox" id="s_new" ${String(st.notifyOnNew) !== "false" ? "checked" : ""}> ส่ง Email แจ้ง PO ใหม่ทันทีหลังบันทึก (ถึงผู้รับแจ้งเตือนของ PO นั้น)</label></div>
       <div><label class="lb">Timezone</label><input class="inp" value="Asia/Bangkok (UTC+7)" disabled></div>
       <div><label class="lb" for="s_keep">เก็บไฟล์สำรองย้อนหลัง (ชุด)</label><input class="inp" id="s_keep" type="number" min="3" max="365" value="${esc(st.backupKeep)}"></div>
       <div><label class="lb" for="s_gid">Google Client ID (ปุ่มเข้าสู่ระบบด้วย Google)</label><input class="inp" id="s_gid" value="${esc(st.googleClientId)}" placeholder="xxxx.apps.googleusercontent.com"></div>
@@ -709,7 +716,7 @@ async function renderSettings(m) {
       e.preventDefault(); $("#gErr").textContent = "";
       try {
         const r = await api("saveSettings", { settings: { reminderOffsets: $("#s_off").value, sendHour: $("#s_hour").value, senderName: $("#s_name").value, replyTo: $("#s_reply").value,
-          ccAll: $("#s_cc").value, dueSoonDays: $("#s_soon").value, appUrl: $("#s_url").value.trim(), productSheetId: $("#s_prod").value.trim(), backupKeep: $("#s_keep").value, googleClientId: $("#s_gid").value.trim(), allowedDomain: $("#s_dom").value.trim() } });
+          ccAll: $("#s_cc").value, dueSoonDays: $("#s_soon").value, appUrl: $("#s_url").value.trim(), productSheetId: $("#s_prod").value.trim(), notifyOnNew: $("#s_new").checked ? "true" : "false", backupKeep: $("#s_keep").value, googleClientId: $("#s_gid").value.trim(), allowedDomain: $("#s_dom").value.trim() } });
         Object.assign(S.data.settings, r.settings); toast("บันทึกการตั้งค่าแล้ว");
       } catch (er) { $("#gErr").textContent = er.message; }
     };
