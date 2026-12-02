@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>FN PO Reminder – แจ้งเตือนกำหนดส่ง PO</title>
+<title>FN PO โมเดิร์นเทรด – แจ้งเตือนกำหนดส่ง PO</title>
 <meta name="theme-color" content="#0b4f3a">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%2311875f'/%3E%3Cpath d='m7 12 3 3 7-7' stroke='white' stroke-width='2.6' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@500;600;700&family=IBM+Plex+Sans+Thai:wght@400;500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="assets/style.css?v=1.1.1">
+<link rel="stylesheet" href="assets/style.css?v=1.2.0">
 </head>
 <body>
 
@@ -18,21 +18,21 @@
   <div class="auth-card">
     <div class="brand auth-brand">
       <div class="logo" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#0b4f3a" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="m9 15 2 2 4-4"/></svg></div>
-      <div><h1>FN PO Reminder</h1><p>ระบบติดตามและแจ้งเตือนกำหนดส่ง PO</p></div>
+      <div><h1>FN PO โมเดิร์นเทรด</h1><p>ติดตามและแจ้งเตือนกำหนดส่ง PO ลูกค้าโมเดิร์นเทรด</p></div>
     </div>
     <h2 id="authTitle">เข้าสู่ระบบ</h2>
     <p class="hint" id="authHint"></p>
     <div id="gWrap" hidden>
       <div id="gBtn" class="gbtn"></div>
       <p class="err" id="gErr" role="alert"></p>
-      <button type="button" class="linkbtn" id="pwToggle">เข้าด้วยชื่อผู้ใช้และรหัสผ่าน (สำรอง)</button>
+      <button type="button" class="linkbtn" id="pwToggle">เข้าด้วยชื่อผู้ใช้/Email และรหัสผ่าน (สำรอง)</button>
     </div>
     <form id="loginForm" autocomplete="on">
       <div id="setupFields" hidden>
         <label class="lb" for="suName">ชื่อที่แสดง</label><input class="inp" id="suName" autocomplete="name">
         <label class="lb" for="suEmail">Email</label><input class="inp" id="suEmail" type="email" autocomplete="email">
       </div>
-      <label class="lb" for="lgUser">ชื่อผู้ใช้</label>
+      <label class="lb" for="lgUser">ชื่อผู้ใช้ หรือ Email</label>
       <input class="inp" id="lgUser" autocomplete="username" autocapitalize="none" spellcheck="false" required>
       <p class="hint" id="userHint" hidden>อักษรอังกฤษ ตัวเลข หรือ . _ - อย่างน้อย 2 ตัว (ตัวพิมพ์ใหญ่จะเป็นตัวเล็กอัตโนมัติ)</p>
       <label class="lb" for="lgPass">รหัสผ่าน</label>
@@ -40,6 +40,7 @@
       <div id="setupFields2" hidden>
         <label class="lb" for="suPass2">ยืนยันรหัสผ่าน</label><input class="inp" id="suPass2" type="password" autocomplete="new-password">
       </div>
+      <p class="hint" id="pwHint">ใช้ได้เฉพาะบัญชีที่ตั้งรหัสผ่านสำรองไว้แล้ว (เข้าด้วย Google ก่อน แล้วกดชื่อมุมขวาบน &gt; ตั้งรหัสผ่านสำรอง)</p>
       <p class="err" id="authErr" role="alert"></p>
       <button class="btn btn-primary btn-block" id="authBtn" type="submit">เข้าสู่ระบบ</button>
     </form>
@@ -53,7 +54,7 @@
   <div class="top-row">
     <a class="brand" href="#/dashboard">
       <div class="logo" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#0b4f3a" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="m9 15 2 2 4-4"/></svg></div>
-      <div style="min-width:0"><h1>FN PO Reminder <button class="ver" id="verBtn" type="button" title="ดูประวัติเวอร์ชัน">v-</button></h1><p>ติดตาม · แจ้งเตือนกำหนดส่ง PO ลูกค้า</p></div>
+      <div style="min-width:0"><h1>FN PO โมเดิร์นเทรด <button class="ver" id="verBtn" type="button" title="ดูประวัติเวอร์ชัน">v-</button></h1><p>แจ้งเตือนกำหนดส่ง PO · Lemon Farm, Tops</p></div>
     </a>
     <a class="btn btn-add" href="#/new" id="addBtn"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span class="t">Add New PO</span></a>
     <button class="userbtn" id="userBtn" type="button"><span class="avatar" id="avatar">?</span><span id="userName"></span></button>
@@ -80,13 +81,12 @@
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <div class="loading" id="loading" hidden><div class="spinner"></div><span id="loadingText">กำลังโหลด…</span></div>
 
-<!-- hidden inputs for camera / files -->
-<input type="file" id="camInput" accept="image/*" capture="environment" hidden>
-<input type="file" id="phInput" accept="image/*" multiple hidden>
+<!-- hidden input for PO files -->
 <input type="file" id="poFileInput" accept="application/pdf,image/*" multiple hidden>
 
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 <script src="config.js?v=1.1.0"></script>
-<script src="assets/app.js?v=1.1.1"></script>
+<script src="assets/poparse.js?v=1.2.0"></script>
+<script src="assets/app.js?v=1.2.0"></script>
 </body>
 </html>
