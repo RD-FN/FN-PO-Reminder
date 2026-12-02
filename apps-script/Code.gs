@@ -180,7 +180,7 @@ function createFirstAdmin_(b) {
 }
 function cleanUser_(u) {
   u = String(u || '').trim().toLowerCase();
-  if (!/^[a-z0-9._-]{3,32}$/.test(u)) throw new Error('ชื่อผู้ใช้ใช้ได้เฉพาะ a-z 0-9 . _ - ยาว 3-32 ตัว');
+  if (!/^[a-z0-9._-]{2,32}$/.test(u)) throw new Error('ชื่อผู้ใช้ต้องเป็นอักษรอังกฤษ ตัวเลข หรือ . _ - ยาว 2-32 ตัว (ไม่มีเว้นวรรค/ภาษาไทย)');
   return u;
 }
 function login_(username, password) {
