@@ -1,7 +1,10 @@
 /* FN PO โมเดิร์นเทรด (PO Reminder) — frontend (GitHub Pages) → Google Apps Script backend */
 "use strict";
-const APP_VERSION = "1.3.0";
+const APP_VERSION = "1.3.1";
 const CHANGELOG = [
+  { v: "1.3.1", date: "2026-12-02", items: [
+    "ผู้ดูแลลบประวัติการแจ้งเตือนได้ (ทีละรายการ หรือเลือกหลายรายการ)"
+  ] },
   { v: "1.3.0", date: "2026-12-02", items: [
     "ลูกค้าเลือก \"อื่นๆ (ระบุ)\" แล้วพิมพ์ชื่อเองได้ ระบบเพิ่มเข้ารายชื่อลูกค้าให้อัตโนมัติ",
     "ส่ง Email แจ้ง PO ใหม่ทันทีหลังบันทึก (เปิด/ปิดได้ที่ ตั้งค่า > การแจ้งเตือน)"
@@ -654,23 +657,38 @@ async function readPoFile(f) {
 
 /* ---------- logs ---------- */
 async function renderLogs(m) {
+  const admin = isRole("admin");
   m.innerHTML = `<div class="page-head"><div><h2>ประวัติการแจ้งเตือน</h2><p class="hint">ทุกครั้งที่ระบบส่ง Email แจ้งเตือน (ล่าสุด 500 รายการ)</p></div>
-    <div class="row">${isRole("admin") ? `<button class="btn btn-ghost btn-sm" id="runNow">ตรวจและส่งตอนนี้</button>` : ""}<button class="btn btn-ghost btn-sm" id="refreshLogs">รีเฟรช</button></div></div>
+    <div class="row">${admin ? `<button class="btn btn-ghost btn-sm" id="runNow">ตรวจและส่งตอนนี้</button><button class="btn btn-ghost btn-sm" id="lSel">เลือกเพื่อลบ</button>` : ""}<button class="btn btn-ghost btn-sm" id="refreshLogs">รีเฟรช</button></div></div>
     <div class="chips" id="lq">${[["", "ทั้งหมด"], ["Success", "สำเร็จ"], ["Failed", "ไม่สำเร็จ"]].map(([k, l], i) => `<button class="fchip ${i ? "" : "on"}" data-k="${k}">${l}</button>`).join("")}</div>
+    <div class="selbar" id="lBar" hidden><span id="lCount"></span><button class="btn btn-ghost btn-sm" id="lAll">เลือกทั้งหมดที่แสดง</button><button class="btn btn-danger btn-sm" id="lDel">ลบที่เลือก</button></div>
     <div id="logOut"><div class="card empty">กำลังโหลด…</div></div>`;
-  let logs = [], fk = "";
-  const sentKeys = new Set();
+  let logs = [], fk = "", sel = false;
+  const picked = new Set(), sentKeys = new Set();
+  const shown = () => logs.filter(l => !fk || l.result === fk);
+  const upd = () => { $("#lCount").textContent = `เลือกแล้ว ${picked.size} รายการ`; $("#lDel").disabled = !picked.size; };
+  const del = async ids => {
+    if (!ids.length) return;
+    if (!(await confirmBox(`ลบประวัติ ${ids.length} รายการ?`, "ลบเฉพาะบันทึกในหน้านี้ ไม่มีผลกับการแจ้งเตือน (ระบบจะไม่ส่ง Email ซ้ำ)", "ลบ", true))) return;
+    loading(true, "กำลังลบ…");
+    try { const r = await api("deleteLogs", { ids }); const gone = new Set(ids); logs = logs.filter(l => !gone.has(l.id)); ids.forEach(id => picked.delete(id)); toast(`ลบแล้ว ${r.count} รายการ`); draw(); }
+    catch (e) { toast(e.message, true); }
+    loading(false);
+  };
   const draw = () => {
-    const arr = logs.filter(l => !fk || l.result === fk);
-    $("#logOut").innerHTML = !arr.length ? `<div class="card empty">ยังไม่มีประวัติการแจ้งเตือน</div>` : `<div class="tablewrap"><table class="t"><thead><tr><th>วันเวลาที่ส่ง</th><th>PO</th><th>ลูกค้า</th><th>ประเภท</th><th>ผู้รับ</th><th>ผล</th><th>ครั้งที่ / โดย</th><th></th></tr></thead><tbody>
-      ${arr.map(l => `<tr><td class="num">${thDateTime(l.at)}</td><td>${l.poId ? `<a href="#/po/${encodeURIComponent(l.poId)}">${esc(l.poNumber)}</a>` : "-"}</td><td>${esc(l.customer || "-")}</td><td>${esc(l.type)}</td><td class="prod">${esc(l.recipients)}</td>
+    const arr = shown();
+    $("#lBar").hidden = !sel; if (sel) upd();
+    $("#logOut").innerHTML = !arr.length ? `<div class="card empty">ยังไม่มีประวัติการแจ้งเตือน</div>` : `<div class="tablewrap"><table class="t"><thead><tr>${sel ? "<th></th>" : ""}<th>วันเวลาที่ส่ง</th><th>PO</th><th>ลูกค้า</th><th>ประเภท</th><th>ผู้รับ</th><th>ผล</th><th>ครั้งที่ / โดย</th><th></th></tr></thead><tbody>
+      ${arr.map(l => `<tr class="${picked.has(l.id) ? "picked" : ""}" data-lid="${esc(l.id)}">${sel ? `<td><input type="checkbox" class="selck" data-pick="${esc(l.id)}" ${picked.has(l.id) ? "checked" : ""} aria-label="เลือก"></td>` : ""}<td class="num">${thDateTime(l.at)}</td><td>${l.poId ? `<a href="#/po/${encodeURIComponent(l.poId)}">${esc(l.poNumber)}</a>` : "-"}</td><td>${esc(l.customer || "-")}</td><td>${esc(l.type)}</td><td class="prod">${esc(l.recipients)}</td>
         <td><b class="${l.result === "Success" ? "ok-t" : "bad-t"}">${esc(l.result)}</b>${l.error ? `<br><small class="bad-t">${esc(l.error)}</small>` : ""}</td><td class="muted">${esc(l.attempt)} · ${esc(l.trigger)}</td>
-        <td>${l.result === "Failed" && l.reminderKey && !sentKeys.has(l.reminderKey) && isRole("admin") ? `<button class="btn btn-ghost btn-sm" data-retry="${esc(l.reminderKey)}">ส่งใหม่</button>` : ""}</td></tr>`).join("")}</tbody></table></div>`;
+        <td class="nowrap">${l.result === "Failed" && l.reminderKey && !sentKeys.has(l.reminderKey) && admin ? `<button class="btn btn-ghost btn-sm" data-retry="${esc(l.reminderKey)}">ส่งใหม่</button> ` : ""}${admin && !sel ? `<button class="icon-btn" data-ldel="${esc(l.id)}" title="ลบรายการนี้" aria-label="ลบรายการนี้">🗑</button>` : ""}</td></tr>`).join("")}</tbody></table></div>`;
     $$("[data-retry]").forEach(b => b.onclick = async () => {
       b.disabled = true; loading(true, "กำลังส่งใหม่…");
       try { const r = await api("retryLog", { reminderKey: b.dataset.retry }); toast(r.result === "sent" ? "ส่งใหม่สำเร็จ" : "ส่งไม่สำเร็จอีกครั้ง ดูรายละเอียดในตาราง", r.result !== "sent"); await load(); } catch (e) { toast(e.message, true); }
       loading(false);
     });
+    $$("[data-ldel]").forEach(b => b.onclick = () => del([b.dataset.ldel]));
+    if (sel) $$("tr[data-lid]").forEach(tr => tr.onclick = e => { if (e.target.closest("a")) return; const id = tr.dataset.lid; picked.has(id) ? picked.delete(id) : picked.add(id); tr.classList.toggle("picked", picked.has(id)); tr.querySelector(".selck").checked = picked.has(id); upd(); });
   };
   const load = async () => {
     try { logs = (await api("logs")).logs; sentKeys.clear(); logs.forEach(l => { if (l.result === "Success" && l.reminderKey) sentKeys.add(l.reminderKey); }); draw(); }
@@ -678,11 +696,16 @@ async function renderLogs(m) {
   };
   $$("#lq .fchip").forEach(b => b.onclick = () => { fk = b.dataset.k; $$("#lq .fchip").forEach(x => x.classList.toggle("on", x === b)); draw(); });
   $("#refreshLogs").onclick = load;
-  if ($("#runNow")) $("#runNow").onclick = async () => {
-    loading(true, "กำลังตรวจ PO และส่งแจ้งเตือน…");
-    try { const r = await api("runJobNow"); const x = r.result; toast(x === "busy" ? "ระบบกำลังทำงานอยู่ ลองใหม่อีกครั้ง" : `ส่งสำเร็จ ${x.sent} · ล้มเหลว ${x.failed}`); await load(); await reload(); }
-    catch (e) { toast(e.message, true); } loading(false);
-  };
+  if (admin) {
+    $("#lSel").onclick = () => { sel = !sel; picked.clear(); $("#lSel").textContent = sel ? "เลิกเลือก" : "เลือกเพื่อลบ"; draw(); };
+    $("#lAll").onclick = () => { shown().forEach(l => picked.add(l.id)); draw(); };
+    $("#lDel").onclick = () => del(Array.from(picked));
+    $("#runNow").onclick = async () => {
+      loading(true, "กำลังตรวจ PO และส่งแจ้งเตือน…");
+      try { const r = await api("runJobNow"); const x = r.result; toast(x === "busy" ? "ระบบกำลังทำงานอยู่ ลองใหม่อีกครั้ง" : `ส่งสำเร็จ ${x.sent} · ล้มเหลว ${x.failed}`); await load(); await reload(); }
+      catch (e) { toast(e.message, true); } loading(false);
+    };
+  }
   load();
 }
 
