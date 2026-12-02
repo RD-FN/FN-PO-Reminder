@@ -1,7 +1,12 @@
 /* FN PO Reminder — frontend (GitHub Pages) → Google Apps Script backend */
 "use strict";
-const APP_VERSION = "1.0.0";
+const APP_VERSION = "1.1.0";
 const CHANGELOG = [
+  { v: "1.1.0", date: "2026-12-02", items: [
+    "เข้าสู่ระบบด้วยบัญชี Google (@foodlenoodle.com) ไม่ต้องจำรหัสผ่าน",
+    "ยังเข้าด้วยชื่อผู้ใช้และรหัสผ่านได้เป็นทางสำรอง",
+    "ผู้ดูแลเพิ่มผู้ใช้ด้วย Email ได้เลย ไม่ต้องตั้งรหัสผ่าน และกำหนดสิทธิ์ล่วงหน้าได้"
+  ] },
   { v: "1.0.0", date: "2026-12-02", items: [
     "เวอร์ชันแรก: บันทึก/แก้ไข/ติดตาม PO ของ Lemon Farm และ Top Markets (DC)",
     "แจ้งเตือนทาง Email อัตโนมัติ ล่วงหน้า 3 วัน, 1 วัน และวันกำหนดส่ง (ปรับได้)",
@@ -80,21 +85,40 @@ async function api(action, payload = {}) {
 }
 
 /* ---------- auth ---------- */
-let setupMode = false;
+let setupMode = false, gReady = false;
 async function showAuth() {
   $("#app").hidden = true; $("#auth").hidden = false;
   $$(".appver").forEach(e => e.textContent = APP_VERSION);
-  try {
-    const p = await api("ping");
-    setupMode = !!p.needsSetup;
-  } catch (e) { $("#authErr").textContent = e.message; }
+  let p = {};
+  try { p = await api("ping"); setupMode = !!p.needsSetup; } catch (e) { $("#authErr").textContent = e.message; }
+  const gid = p.googleClientId || CFG.GOOGLE_CLIENT_ID || "";
+  const hasG = !!gid;
+  $("#gWrap").hidden = !hasG;
+  $("#loginForm").hidden = hasG;
   $("#setupFields").hidden = $("#setupFields2").hidden = !setupMode;
-  $("#authTitle").textContent = setupMode ? "สร้างบัญชีผู้ดูแลระบบคนแรก" : "เข้าสู่ระบบ";
-  $("#authHint").textContent = setupMode ? "ระบบยังไม่มีผู้ใช้ บัญชีแรกจะเป็นผู้ดูแล (admin) รหัสผ่านอย่างน้อย 8 ตัว" : "";
+  $("#authTitle").textContent = hasG ? "เข้าสู่ระบบ" : setupMode ? "สร้างบัญชีผู้ดูแลระบบคนแรก" : "เข้าสู่ระบบ";
+  $("#authHint").textContent = hasG ? `ใช้บัญชี Google ของบริษัท (@${p.allowedDomain || "foodlenoodle.com"})` : setupMode ? "ระบบยังไม่มีผู้ใช้ บัญชีแรกจะเป็นผู้ดูแล (admin) รหัสผ่านอย่างน้อย 8 ตัว" : "";
   $("#authBtn").textContent = setupMode ? "สร้างบัญชีและเข้าสู่ระบบ" : "เข้าสู่ระบบ";
   $("#lgPass").autocomplete = setupMode ? "new-password" : "current-password";
-  $("#lgUser").focus();
+  if (hasG) renderGoogleButton(gid); else $("#lgUser").focus();
 }
+function renderGoogleButton(gid) {
+  const g = window.google && google.accounts && google.accounts.id;
+  if (!g) { $("#gBtn").textContent = "กำลังโหลดปุ่ม Google…"; return setTimeout(() => renderGoogleButton(gid), 300); }
+  if (!gReady) { g.initialize({ client_id: gid, callback: onGoogleCredential, ux_mode: "popup", auto_select: false, hd: undefined }); gReady = true; }
+  $("#gBtn").innerHTML = "";
+  g.renderButton($("#gBtn"), { theme: "filled_blue", size: "large", shape: "pill", text: "signin_with", locale: "th", width: 280 });
+}
+async function onGoogleCredential(resp) {
+  $("#gErr").textContent = "";
+  loading(true, "กำลังเข้าสู่ระบบ…");
+  try {
+    const r = await api("googleLogin", { credential: resp.credential });
+    S.token = r.token; localStorage.setItem("po_token", r.token);
+    loading(false); await start();
+  } catch (e) { loading(false); $("#gErr").textContent = e.message; }
+}
+$("#pwToggle").addEventListener("click", () => { const f = $("#loginForm"); f.hidden = !f.hidden; if (!f.hidden) $("#lgUser").focus(); });
 $("#loginForm").addEventListener("submit", async e => {
   e.preventDefault();
   $("#authErr").textContent = "";
@@ -110,7 +134,7 @@ $("#loginForm").addEventListener("submit", async e => {
     await start();
   } catch (err) { $("#authErr").textContent = err.message; }
 });
-function logoutLocal() { S.token = ""; S.user = null; S.data = null; localStorage.removeItem("po_token"); showAuth(); }
+function logoutLocal() { S.token = ""; S.user = null; S.data = null; localStorage.removeItem("po_token"); try { google.accounts.id.disableAutoSelect(); } catch (e) {} showAuth(); }
 async function logout() { try { await api("logout"); } catch (e) {} logoutLocal(); }
 
 /* ---------- boot ---------- */
@@ -149,7 +173,7 @@ $("#verBtn").addEventListener("click", e => { e.preventDefault(); e.stopPropagat
 });
 $("#userBtn").addEventListener("click", () => {
   modal(`<h2>${esc(S.user.name)}</h2><p class="hint">ชื่อผู้ใช้ ${esc(S.user.username)} · สิทธิ์ ${esc(S.user.role)}</p>
-  <form id="pwForm"><label class="lb" for="pw0">รหัสผ่านเดิม</label><input class="inp" id="pw0" type="password" autocomplete="current-password" required>
+  <form id="pwForm">${S.user.hasPassword ? `<label class="lb" for="pw0">รหัสผ่านเดิม</label><input class="inp" id="pw0" type="password" autocomplete="current-password" required>` : `<p class="hint">บัญชีนี้เข้าด้วย Google ตั้งรหัสผ่านสำรองไว้ได้ (ไม่บังคับ)</p><input type="hidden" id="pw0" value="">`}
   <label class="lb" for="pw1">รหัสผ่านใหม่ (อย่างน้อย 8 ตัว)</label><input class="inp" id="pw1" type="password" autocomplete="new-password" minlength="8" required>
   <p class="err" id="pwErr"></p>
   <div class="acts"><button type="button" class="btn btn-danger" id="logoutBtn">ออกจากระบบ</button><span class="spacer"></span><button type="button" class="btn btn-ghost" data-close>ปิด</button><button class="btn btn-primary">เปลี่ยนรหัสผ่าน</button></div></form>`);
@@ -613,13 +637,15 @@ async function renderSettings(m) {
       <div class="full"><label class="row" style="margin-top:12px"><input type="checkbox" id="s_photo" ${String(st.requirePhotoOnShip) === "true" ? "checked" : ""}> บังคับแนบรูปถ่ายอย่างน้อย 1 รูปก่อนเปลี่ยนเป็น Shipped</label></div>
       <div><label class="lb">Timezone</label><input class="inp" value="Asia/Bangkok (UTC+7)" disabled></div>
       <div><label class="lb" for="s_keep">เก็บไฟล์สำรองย้อนหลัง (ชุด)</label><input class="inp" id="s_keep" type="number" min="3" max="365" value="${esc(st.backupKeep)}"></div>
+      <div><label class="lb" for="s_gid">Google Client ID (ปุ่มเข้าสู่ระบบด้วย Google)</label><input class="inp" id="s_gid" value="${esc(st.googleClientId)}" placeholder="xxxx.apps.googleusercontent.com"></div>
+      <div><label class="lb" for="s_dom">โดเมน Email ที่เข้าด้วย Google ได้</label><input class="inp" id="s_dom" value="${esc(st.allowedDomain)}"></div>
     </div><p class="err" id="gErr"></p><div class="acts" style="justify-content:flex-start"><button class="btn btn-primary">บันทึกการตั้งค่า</button></div>
     <p class="hint">ช่องทางแจ้งเตือนเพิ่มเติม (เช่น LINE) ออกแบบโครงสร้างรองรับไว้แล้ว จะเปิดใช้ในเวอร์ชันถัดไป</p></form>`;
     $("#gForm").onsubmit = async e => {
       e.preventDefault(); $("#gErr").textContent = "";
       try {
         const r = await api("saveSettings", { settings: { reminderOffsets: $("#s_off").value, sendHour: $("#s_hour").value, senderName: $("#s_name").value, replyTo: $("#s_reply").value,
-          ccAll: $("#s_cc").value, dueSoonDays: $("#s_soon").value, appUrl: $("#s_url").value.trim(), requirePhotoOnShip: $("#s_photo").checked ? "true" : "false", backupKeep: $("#s_keep").value } });
+          ccAll: $("#s_cc").value, dueSoonDays: $("#s_soon").value, appUrl: $("#s_url").value.trim(), requirePhotoOnShip: $("#s_photo").checked ? "true" : "false", backupKeep: $("#s_keep").value, googleClientId: $("#s_gid").value.trim(), allowedDomain: $("#s_dom").value.trim() } });
         Object.assign(S.data.settings, r.settings); toast("บันทึกการตั้งค่าแล้ว");
       } catch (er) { $("#gErr").textContent = er.message; }
     };
@@ -652,16 +678,16 @@ async function renderSettings(m) {
     const RL = { admin: "ผู้ดูแล (ทุกอย่าง)", staff: "ทีมงาน (เพิ่ม/แก้ PO)", viewer: "ดูอย่างเดียว" };
     out.innerHTML = `<div class="card"><div class="card-head"><h2>ผู้ใช้งาน</h2><button class="btn btn-primary btn-sm" id="uAdd">+ เพิ่มผู้ใช้</button></div>
       <div class="tablewrap"><table class="t"><thead><tr><th>ชื่อ</th><th>ชื่อผู้ใช้</th><th>สิทธิ์</th><th>เข้าใช้ล่าสุด</th><th></th></tr></thead><tbody>
-      ${list.map(u => `<tr><td><b>${esc(u.name)}</b>${u.active ? "" : ` <span class="muted">(ปิด)</span>`}<br><small class="muted">${esc(u.email)}</small></td><td>${esc(u.username)}</td><td>${esc(RL[u.role] || u.role)}</td><td class="muted">${thDateTime(u.lastLogin)}</td><td><button class="btn btn-ghost btn-sm" data-u="${esc(u.id)}">แก้ไข</button></td></tr>`).join("")}</tbody></table></div>
-      <p class="hint">ผู้ดูแลตั้งรหัสผ่านเริ่มต้นให้ แล้วให้ผู้ใช้เปลี่ยนเองได้ที่ปุ่มชื่อมุมขวาบน</p></div>`;
+      ${list.map(u => `<tr><td><b>${esc(u.name)}</b>${u.active ? "" : ` <span class="muted">(ปิด)</span>`}<br><small class="muted">${esc(u.email)}</small></td><td>${esc(u.username)}<br><small class="muted">${u.hasPassword ? "Google + รหัสผ่าน" : "Google"}</small></td><td>${esc(RL[u.role] || u.role)}</td><td class="muted">${thDateTime(u.lastLogin)}</td><td><button class="btn btn-ghost btn-sm" data-u="${esc(u.id)}">แก้ไข</button></td></tr>`).join("")}</tbody></table></div>
+      <p class="hint">ทีมงาน @${esc(S.data.settings.allowedDomain || "foodlenoodle.com")} กด "เข้าสู่ระบบด้วย Google" ได้เลย ระบบจะสร้างบัญชีสิทธิ์ทีมงานให้อัตโนมัติ · เพิ่มผู้ใช้ล่วงหน้าด้วย Email เพื่อกำหนดสิทธิ์เองได้ · รหัสผ่านใช้เป็นทางสำรองเท่านั้น</p></div>`;
     const edit = u => {
       const nu = !u; u = u || { username: "", name: "", email: "", role: "staff", active: true };
       modal(`<h2>${nu ? "เพิ่มผู้ใช้" : "แก้ไขผู้ใช้ " + esc(u.username)}</h2><form id="uForm">
-        ${nu ? `<label class="lb" for="u_un">ชื่อผู้ใช้ (a-z, 0-9)</label><input class="inp" id="u_un" autocapitalize="none" required>` : ""}
+        ${nu ? `<label class="lb" for="u_un">ชื่อผู้ใช้ (a-z, 0-9) — เว้นว่าง = ใช้จาก Email</label><input class="inp" id="u_un" autocapitalize="none">` : ""}
         <label class="lb" for="u_n">ชื่อที่แสดง</label><input class="inp" id="u_n" value="${esc(u.name)}" required>
         <label class="lb" for="u_e">Email</label><input class="inp" id="u_e" type="email" value="${esc(u.email)}">
         <label class="lb" for="u_r">สิทธิ์</label><select class="inp" id="u_r">${Object.keys(RL).map(r => `<option value="${r}" ${u.role === r ? "selected" : ""}>${RL[r]}</option>`).join("")}</select>
-        <label class="lb" for="u_p">${nu ? "รหัสผ่านเริ่มต้น (อย่างน้อย 8 ตัว)" : "ตั้งรหัสผ่านใหม่ (เว้นว่าง = ไม่เปลี่ยน)"}</label><input class="inp" id="u_p" type="password" autocomplete="new-password" ${nu ? "required" : ""}>
+        <label class="lb" for="u_p">${nu ? "รหัสผ่านสำรอง (เว้นว่างได้ถ้าใช้ Google)" : "ตั้งรหัสผ่านสำรองใหม่ (เว้นว่าง = ไม่เปลี่ยน)"}</label><input class="inp" id="u_p" type="password" autocomplete="new-password">
         ${nu ? "" : `<label class="row" style="margin-top:12px"><input type="checkbox" id="u_a" ${u.active ? "checked" : ""}> เปิดใช้งานบัญชี</label>`}
         <p class="err" id="uErr"></p><div class="acts"><button type="button" class="btn btn-ghost" data-close>ยกเลิก</button><button class="btn btn-primary">บันทึก</button></div></form>`);
       $("#uForm").onsubmit = async e => {
