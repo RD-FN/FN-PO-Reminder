@@ -21,7 +21,7 @@ const CATCHUP_DAYS = 1;            // ถ้าพลาดรอบแจ้ง
 const SENDING_STALE_MIN = 10;      // สถานะ "กำลังส่ง" ค้างเกินกี่นาทีถือว่าล้มเหลว
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 const ALLOWED_DOMAIN = 'foodlenoodle.com'; // เข้าด้วย Google ได้เฉพาะบัญชีโดเมนนี้ (แก้ได้ในตั้งค่า)
-const GOOGLE_CLIENT_ID = '';               // OAuth Client ID (ตั้งในหน้า ตั้งค่า ได้ด้วย)
+const GOOGLE_CLIENT_ID = '95441549750-fkpkblngspbq4tdpsbbj5jtidsnlsuga.apps.googleusercontent.com';               // OAuth Client ID (ตั้งในหน้า ตั้งค่า ได้ด้วย)
 
 const STATUSES = ['new', 'in_progress', 'ready', 'shipped', 'delayed', 'cancelled'];
 const STATUS_TH = { new: 'New PO – รับ PO ใหม่', in_progress: 'In Progress – กำลังดำเนินการ', ready: 'Ready to Ship – พร้อมส่ง',
