@@ -20,6 +20,8 @@ const MAX_AUTO_ATTEMPTS = 3;
 const CATCHUP_DAYS = 1;            // ถ้าพลาดรอบแจ้งเตือน ส่งย้อนหลังได้ไม่เกินกี่วัน
 const SENDING_STALE_MIN = 10;      // สถานะ "กำลังส่ง" ค้างเกินกี่นาทีถือว่าล้มเหลว
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+const ALLOWED_DOMAIN = 'foodlenoodle.com'; // เข้าด้วย Google ได้เฉพาะบัญชีโดเมนนี้ (แก้ได้ในตั้งค่า)
+const GOOGLE_CLIENT_ID = '';               // OAuth Client ID (ตั้งในหน้า ตั้งค่า ได้ด้วย)
 
 const STATUSES = ['new', 'in_progress', 'ready', 'shipped', 'delayed', 'cancelled'];
 const STATUS_TH = { new: 'New PO – รับ PO ใหม่', in_progress: 'In Progress – กำลังดำเนินการ', ready: 'Ready to Ship – พร้อมส่ง',
@@ -58,6 +60,8 @@ const DEFAULT_SETTINGS = [
   ['requirePhotoOnShip', 'false', 'บังคับแนบรูปก่อนเปลี่ยนเป็น Shipped'],
   ['dueSoonDays', '3', 'ถือว่า "ใกล้กำหนด" เมื่อเหลือไม่เกินกี่วัน'],
   ['backupKeep', '30', 'เก็บไฟล์สำรองย้อนหลังกี่ชุด'],
+  ['googleClientId', '', 'OAuth Client ID สำหรับปุ่มเข้าสู่ระบบด้วย Google'],
+  ['allowedDomain', 'foodlenoodle.com', 'โดเมน Email ที่เข้าด้วย Google ได้'],
   ['lastJobAt', '', 'ระบบ: เวลาที่ตรวจ PO ครั้งล่าสุด'],
   ['lastJobResult', '', 'ระบบ: ผลการตรวจครั้งล่าสุด'],
   ['lastBackupAt', '', 'ระบบ: สำรองข้อมูลครั้งล่าสุด']
@@ -75,6 +79,7 @@ function setup() {
   folder_(FILES_FOLDER); folder_(BACKUP_FOLDER);
   installTriggers();
   MailApp.getRemainingDailyQuota(); // ขอสิทธิ์ส่งเมล
+  try { UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo', { muteHttpExceptions: true }); } catch (e) {} // ขอสิทธิ์ตรวจ Google token
   return 'setup ok';
 }
 function installTriggers() {
@@ -103,7 +108,8 @@ function doPost(e) {
     body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     const a = body.action;
     // คำสั่งที่ไม่ต้อง login
-    if (a === 'ping') return json_({ ok: true, needsSetup: needsSetup_(), time: new Date().toISOString() });
+    if (a === 'ping') { const st0 = settings_(); return json_({ ok: true, needsSetup: needsSetup_(), googleClientId: googleClientId_(st0), allowedDomain: allowedDomain_(st0), time: new Date().toISOString() }); }
+    if (a === 'googleLogin') return json_(withLock_(function () { return googleLogin_(body.credential); }));
     if (a === 'login') return json_(withLock_(function () { return login_(body.username, body.password); }));
     if (a === 'createFirstAdmin') return json_(withLock_(function () { return createFirstAdmin_(body); }));
 
@@ -189,12 +195,53 @@ function login_(username, password) {
     throw new Error('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
   }
   cache.remove(ck);
+  return createSession_(t, u);
+}
+function createSession_(t, u) {
   const token = Utilities.getUuid() + Utilities.getUuid();
   const exp = new Date(Date.now() + SESSION_DAYS * 864e5).toISOString();
   append_('Sessions', { tokenHash: sha_(token), userId: u.id, expires: exp, createdAt: nowIso_() });
   update_(t, u._row, { lastLogin: nowIso_() });
   pruneSessions_();
   return { token: token, user: publicUser_(u) };
+}
+function googleClientId_(st) { return String((st && st.googleClientId) || GOOGLE_CLIENT_ID || '').trim(); }
+function allowedDomain_(st) { return String((st && st.allowedDomain) || ALLOWED_DOMAIN).trim().toLowerCase().replace(/^@/, ''); }
+function ownerEmail_() { try { return String(Session.getEffectiveUser().getEmail() || '').toLowerCase(); } catch (e) { return ''; } }
+/** เข้าสู่ระบบด้วย Google: ตรวจ ID token กับ Google แล้วรับเฉพาะ Email ในโดเมนที่อนุญาต */
+function googleLogin_(credential) {
+  const st = settings_();
+  const clientId = googleClientId_(st);
+  if (!clientId) throw new Error('ยังไม่ได้ตั้งค่า Google Client ID กรุณาใช้ชื่อผู้ใช้และรหัสผ่าน');
+  if (!credential) throw new Error('ไม่ได้รับข้อมูลจาก Google ลองใหม่อีกครั้ง');
+  const res = UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(credential), { muteHttpExceptions: true });
+  if (res.getResponseCode() !== 200) throw new Error('ยืนยันบัญชี Google ไม่สำเร็จ ลองใหม่อีกครั้ง');
+  const info = JSON.parse(res.getContentText());
+  if (info.aud !== clientId) throw new Error('ข้อมูลเข้าสู่ระบบไม่ได้มาจากเว็บนี้');
+  if (!/^(https:\/\/)?accounts\.google\.com$/.test(String(info.iss))) throw new Error('ผู้ออก token ไม่ถูกต้อง');
+  if (String(info.email_verified) !== 'true') throw new Error('Email ของบัญชี Google นี้ยังไม่ได้ยืนยัน');
+  if (Number(info.exp) * 1000 < Date.now()) throw new Error('ข้อมูลเข้าสู่ระบบหมดอายุ ลองใหม่อีกครั้ง');
+  const email = String(info.email || '').toLowerCase();
+  const domain = allowedDomain_(st);
+  if (email.split('@')[1] !== domain) throw new Error('ใช้ได้เฉพาะบัญชี @' + domain + ' เท่านั้น');
+  let t = table_('Users');
+  let u = t.rows.filter(function (r) { return String(r.email).toLowerCase() === email; })[0];
+  if (u && !isTrue_(u.active)) throw new Error('บัญชีนี้ถูกปิดการใช้งาน กรุณาติดต่อผู้ดูแลระบบ');
+  if (!u) {
+    const role = email === ownerEmail_() ? 'admin' : 'staff';
+    append_('Users', { id: uid_('U'), username: uniqueUsername_(t, email), name: String(info.name || email.split('@')[0]), email: email,
+      role: role, salt: '', hash: '', active: 'TRUE', createdAt: nowIso_(), lastLogin: '' });
+    t = table_('Users');
+    u = t.rows.filter(function (r) { return String(r.email).toLowerCase() === email; })[0];
+  } else if (info.name && !u.name) update_(t, u._row, { name: String(info.name) });
+  return createSession_(t, u);
+}
+function uniqueUsername_(t, email) {
+  let base = String(email).split('@')[0].toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 28);
+  if (base.length < 3) base = (base + 'user').slice(0, 28);
+  let un = base, i = 2;
+  while (t.rows.some(function (r) { return r.username === un; })) un = base + (i++);
+  return un;
 }
 function auth_(token) {
   if (!token) { const e = new Error('กรุณาเข้าสู่ระบบ'); e.code = 'AUTH'; throw e; }
@@ -219,7 +266,7 @@ function pruneSessions_() {
   const t = table_('Sessions'), now = new Date();
   for (let i = t.rows.length - 1; i >= 0; i--) if (new Date(t.rows[i].expires) < now) t.sh.deleteRow(t.rows[i]._row);
 }
-function publicUser_(u) { return { id: u.id, username: u.username, name: u.name, email: u.email, role: u.role, active: isTrue_(u.active), lastLogin: u.lastLogin }; }
+function publicUser_(u) { return { id: u.id, username: u.username, name: u.name, email: u.email, role: u.role, active: isTrue_(u.active), lastLogin: u.lastLogin, hasPassword: !!u.hash }; }
 function listUsers_() { return table_('Users').rows.map(publicUser_); }
 function saveUser_(x, me) {
   const t = table_('Users');
@@ -234,12 +281,15 @@ function saveUser_(x, me) {
     clearSessionsOf_(u.id, !!x.password || x.active === false);
     return publicUser_(Object.assign({}, u, patch));
   }
-  const username = cleanUser_(x.username);
+  const email = cleanEmails_(x.email)[0] || '';
+  if (email && t.rows.some(function (r) { return String(r.email).toLowerCase() === email; })) throw new Error('Email นี้มีผู้ใช้อยู่แล้ว');
+  const googleOk = email && email.split('@')[1] === allowedDomain_(settings_());
+  const username = x.username ? cleanUser_(x.username) : (email ? uniqueUsername_(t, email) : cleanUser_(''));
   if (t.rows.some(function (r) { return r.username === username; })) throw new Error('ชื่อผู้ใช้นี้มีอยู่แล้ว');
-  checkPwPolicy_(x.password);
-  const salt = Utilities.getUuid();
-  const nu = { id: uid_('U'), username: username, name: String(x.name || username), email: String(x.email || ''), role: role,
-    salt: salt, hash: hashPw_(salt, x.password), active: 'TRUE', createdAt: nowIso_(), lastLogin: '' };
+  if (x.password || !googleOk) checkPwPolicy_(x.password);
+  const salt = x.password ? Utilities.getUuid() : '';
+  const nu = { id: uid_('U'), username: username, name: String(x.name || username), email: email, role: role,
+    salt: salt, hash: x.password ? hashPw_(salt, x.password) : '', active: 'TRUE', createdAt: nowIso_(), lastLogin: '' };
   append_('Users', nu);
   return publicUser_(nu);
 }
@@ -253,7 +303,7 @@ function clearSessionsOf_(userId, removeRows) {
 function changePassword_(me, oldPw, newPw) {
   const t = table_('Users');
   const u = t.rows.filter(function (r) { return r.id === me.id; })[0];
-  if (!u || hashPw_(u.salt, String(oldPw || '')) !== u.hash) throw new Error('รหัสผ่านเดิมไม่ถูกต้อง');
+  if (!u || (u.hash && hashPw_(u.salt, String(oldPw || '')) !== u.hash)) throw new Error('รหัสผ่านเดิมไม่ถูกต้อง');
   checkPwPolicy_(newPw);
   const salt = Utilities.getUuid();
   update_(t, u._row, { salt: salt, hash: hashPw_(salt, newPw) });
@@ -610,7 +660,7 @@ function dailyBackup() {
 // ======================================================================
 // Settings
 // ======================================================================
-const EDITABLE_SETTINGS = ['reminderOffsets', 'sendHour', 'senderName', 'replyTo', 'ccAll', 'appUrl', 'requirePhotoOnShip', 'dueSoonDays', 'backupKeep'];
+const EDITABLE_SETTINGS = ['reminderOffsets', 'sendHour', 'senderName', 'replyTo', 'ccAll', 'appUrl', 'requirePhotoOnShip', 'dueSoonDays', 'backupKeep', 'googleClientId', 'allowedDomain'];
 function readSettingsRaw_() { const o = {}; table_('Settings').rows.forEach(function (r) { o[r.key] = r.value; }); return o; }
 function settings_() {
   const o = {}; DEFAULT_SETTINGS.forEach(function (d) { o[d[0]] = d[1]; });
@@ -628,6 +678,8 @@ function saveSettings_(s) {
   if ('sendHour' in s) { const h = Number(s.sendHour); if (!(h >= 0 && h <= 23)) throw new Error('ชั่วโมงส่งต้องอยู่ระหว่าง 0-23'); }
   if ('replyTo' in s) s.replyTo = cleanEmails_(s.replyTo).join(',');
   if ('ccAll' in s) s.ccAll = cleanEmails_(s.ccAll).join(', ');
+  if ('allowedDomain' in s) { s.allowedDomain = String(s.allowedDomain || '').trim().toLowerCase().replace(/^@/, ''); if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(s.allowedDomain)) throw new Error('โดเมนไม่ถูกต้อง เช่น foodlenoodle.com'); }
+  if ('googleClientId' in s) { s.googleClientId = String(s.googleClientId || '').trim(); if (s.googleClientId && !/\.apps\.googleusercontent\.com$/.test(s.googleClientId)) throw new Error('Google Client ID ต้องลงท้ายด้วย .apps.googleusercontent.com'); }
   EDITABLE_SETTINGS.forEach(function (k) { if (k in s) setSetting_(k, String(s[k])); });
 }
 
