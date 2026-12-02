@@ -1,7 +1,10 @@
 /* FN PO โมเดิร์นเทรด (PO Reminder) — frontend (GitHub Pages) → Google Apps Script backend */
 "use strict";
-const APP_VERSION = "1.3.1";
+const APP_VERSION = "1.3.2";
 const CHANGELOG = [
+  { v: "1.3.2", date: "2026-12-02", items: [
+    "หน้ารายการ PO เพิ่มตัวกรอง \"ยกเลิก\""
+  ] },
   { v: "1.3.1", date: "2026-12-02", items: [
     "ผู้ดูแลลบประวัติการแจ้งเตือนได้ (ทีละรายการ หรือเลือกหลายรายการ)"
   ] },
@@ -305,6 +308,7 @@ function filtered() {
     if (f.quick === "today" && !(p.deliveryDate === t && !CLOSED[p.status])) return false;
     if (f.quick === "shipped" && p.status !== "shipped") return false;
     if (f.quick === "delayed" && p.status !== "delayed") return false;
+    if (f.quick === "cancelled" && p.status !== "cancelled") return false;
     if (f.customer && p.customerId !== f.customer) return false;
     if (f.person && p.responsibleId !== f.person) return false;
     if (f.status && p.status !== f.status) return false;
@@ -325,7 +329,7 @@ function renderList(m) {
     ${isRole("staff") ? `<a class="btn btn-primary btn-sm" href="#/new">+ เพิ่ม PO</a>` : ""}
     ${admin ? `<button class="btn btn-ghost btn-sm" id="selBtn">${S.selMode ? "เลิกเลือก" : "เลือกเพื่อลบ"}</button>` : ""}
     <button class="btn btn-ghost btn-sm" id="csvBtn">CSV</button><button class="btn btn-ghost btn-sm" id="refreshBtn">รีเฟรช</button></div></div>
-  <div class="chips" id="quick">${[["open", "ยังไม่ส่ง"], ["today", "ส่งวันนี้"], ["soon", "ใกล้กำหนด"], ["overdue", "เลยกำหนด"], ["delayed", "ล่าช้า"], ["shipped", "จัดส่งแล้ว"], ["all", "ทั้งหมด"]]
+  <div class="chips" id="quick">${[["open", "ยังไม่ส่ง"], ["today", "ส่งวันนี้"], ["soon", "ใกล้กำหนด"], ["overdue", "เลยกำหนด"], ["delayed", "ล่าช้า"], ["shipped", "จัดส่งแล้ว"], ["cancelled", "ยกเลิก"], ["all", "ทั้งหมด"]]
     .map(([k, l]) => `<button class="fchip ${f.quick === k ? "on" : ""}" data-k="${k}">${l}</button>`).join("")}</div>
   <div class="filters">
     <div class="fsearch"><label class="lb" for="fq">ค้นหา (เลข PO, สินค้า, หมายเหตุ)</label><input class="inp" id="fq" value="${esc(f.q)}" placeholder="พิมพ์เพื่อค้นหา…" type="search"></div>
