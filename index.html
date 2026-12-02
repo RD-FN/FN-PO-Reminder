@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>FN PO Reminder – แจ้งเตือนกำหนดส่ง PO</title>
+<meta name="theme-color" content="#0b4f3a">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%2311875f'/%3E%3Cpath d='m7 12 3 3 7-7' stroke='white' stroke-width='2.6' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Prompt:wght@500;600;700&family=IBM+Plex+Sans+Thai:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/style.css?v=1.0.0">
+</head>
+<body>
+
+<!-- ============ LOGIN ============ -->
+<section class="auth" id="auth" hidden>
+  <div class="auth-card">
+    <div class="brand auth-brand">
+      <div class="logo" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#0b4f3a" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="m9 15 2 2 4-4"/></svg></div>
+      <div><h1>FN PO Reminder</h1><p>ระบบติดตามและแจ้งเตือนกำหนดส่ง PO</p></div>
+    </div>
+    <form id="loginForm" autocomplete="on">
+      <h2 id="authTitle">เข้าสู่ระบบ</h2>
+      <p class="hint" id="authHint"></p>
+      <div id="setupFields" hidden>
+        <label class="lb" for="suName">ชื่อที่แสดง</label><input class="inp" id="suName" autocomplete="name">
+        <label class="lb" for="suEmail">Email</label><input class="inp" id="suEmail" type="email" autocomplete="email">
+      </div>
+      <label class="lb" for="lgUser">ชื่อผู้ใช้</label>
+      <input class="inp" id="lgUser" autocomplete="username" autocapitalize="none" required>
+      <label class="lb" for="lgPass">รหัสผ่าน</label>
+      <input class="inp" id="lgPass" type="password" autocomplete="current-password" required>
+      <div id="setupFields2" hidden>
+        <label class="lb" for="suPass2">ยืนยันรหัสผ่าน</label><input class="inp" id="suPass2" type="password" autocomplete="new-password">
+      </div>
+      <p class="err" id="authErr" role="alert"></p>
+      <button class="btn btn-primary btn-block" id="authBtn" type="submit">เข้าสู่ระบบ</button>
+    </form>
+    <p class="foot-note">เวอร์ชัน <span class="appver"></span></p>
+  </div>
+</section>
+
+<!-- ============ APP ============ -->
+<div id="app" hidden>
+<header class="top">
+  <div class="top-row">
+    <a class="brand" href="#/dashboard">
+      <div class="logo" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#0b4f3a" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="m9 15 2 2 4-4"/></svg></div>
+      <div style="min-width:0"><h1>FN PO Reminder <button class="ver" id="verBtn" type="button" title="ดูประวัติเวอร์ชัน">v-</button></h1><p>ติดตาม · แจ้งเตือนกำหนดส่ง PO ลูกค้า</p></div>
+    </a>
+    <a class="btn btn-add" href="#/new" id="addBtn"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span class="t">Add New PO</span></a>
+    <button class="userbtn" id="userBtn" type="button"><span class="avatar" id="avatar">?</span><span id="userName"></span></button>
+  </div>
+  <nav class="tabs" role="tablist">
+    <a class="tab" data-view="dashboard" href="#/dashboard"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>Dashboard</a>
+    <a class="tab" data-view="pos" href="#/pos"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>รายการ PO <span class="badge num" id="openBadge">0</span></a>
+    <a class="tab" data-view="logs" href="#/logs"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v16H4z"/><path d="m4 7 8 6 8-6"/></svg>ประวัติแจ้งเตือน</a>
+    <a class="tab" data-view="settings" href="#/settings" id="settingsTab"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>ตั้งค่า</a>
+  </nav>
+</header>
+
+<div class="sysbar" id="sysbar" hidden></div>
+<main id="main" tabindex="-1"></main>
+
+<footer class="foot">
+  <span>FN – Work Tools &amp; Productivity Hub</span>
+  <span id="footVer"></span>
+  <span id="footJob"></span>
+</footer>
+</div>
+
+<div class="modal" id="modal" hidden><div class="modal-card" role="dialog" aria-modal="true" id="modalCard"></div></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div class="loading" id="loading" hidden><div class="spinner"></div><span id="loadingText">กำลังโหลด…</span></div>
+
+<!-- hidden inputs for camera / files -->
+<input type="file" id="camInput" accept="image/*" capture="environment" hidden>
+<input type="file" id="phInput" accept="image/*" multiple hidden>
+<input type="file" id="poFileInput" accept="application/pdf,image/*" multiple hidden>
+
+<script src="config.js?v=1.0.0"></script>
+<script src="assets/app.js?v=1.0.0"></script>
+</body>
+</html>
