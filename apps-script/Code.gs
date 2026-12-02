@@ -128,6 +128,7 @@ function doPost(e) {
       case 'fileData': return json_(fileData_(body.id));
       case 'deleteFile': need_(user, 'staff'); return json_(withLock_(function () { deleteFile_(body.id, user); return {}; }));
       case 'logs': return json_({ logs: lastRows_('Logs', Number(body.limit) || 500) });
+      case 'deleteLogs': need_(user, 'admin'); return json_(withLock_(function () { return { count: deleteLogs_(body.ids) }; }));
       case 'retryLog': need_(user, 'admin'); return json_(retryReminder_(body.reminderKey, user));
       case 'runJobNow': need_(user, 'admin'); return json_({ result: reminderJob('manual:' + user.username) });
       case 'sendTestEmail': need_(user, 'admin'); return json_(sendTestEmail_(body.to, user));
@@ -639,6 +640,14 @@ function retryReminder_(key, user) {
     const res = sendReminder_(p, r.offset === 'new' ? 'new' : Number(r.offset), key, 'retry:' + user.username, settings_());
     return { result: res };
   } finally { SpreadsheetApp.flush(); lock.releaseLock(); }
+}
+/** ลบประวัติการแจ้งเตือน (ไม่กระทบการกันส่งซ้ำ เพราะสถานะการส่งเก็บในชีต Reminders) */
+function deleteLogs_(ids) {
+  const want = {}; (ids || []).forEach(function (id) { if (id) want[String(id)] = 1; });
+  const t = table_('Logs');
+  const rows = t.rows.filter(function (r) { return want[r.id]; }).map(function (r) { return r._row; }).sort(function (a, b) { return b - a; });
+  rows.forEach(function (n) { t.sh.deleteRow(n); });
+  return rows.length;
 }
 function cancelPendingReminders_(poId, reason) {
   const t = table_('Reminders');
