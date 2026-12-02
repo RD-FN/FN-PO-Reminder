@@ -213,9 +213,11 @@ table.t{width:100%;border-collapse:collapse;font-size:.93rem}
 .auth{min-height:100vh;display:grid;place-items:center;padding:20px;background:linear-gradient(140deg,var(--green-900),var(--green-700) 55%,#1fb57c)}
 .auth-card{background:#fff;border-radius:22px;max-width:420px;width:100%;padding:26px;box-shadow:0 20px 60px rgba(0,0,0,.25)}
 .auth-brand{margin-bottom:18px}
-.auth-brand h1{font-size:1.25rem}
+.auth-brand h1{font-size:1.25rem;color:var(--ink)}
 .auth-brand p{margin:0;color:var(--muted);font-size:.88rem}
 .auth-card h2{font-size:1.1rem}
+.gbtn{display:flex;justify-content:center;min-height:44px;margin:14px 0 4px}
+.linkbtn{background:none;border:0;color:var(--green-700);text-decoration:underline;cursor:pointer;padding:6px 0;font-size:.9rem;display:block;margin:0 auto}
 .foot-note{color:var(--muted);font-size:.8rem;text-align:center;margin:14px 0 0}
 
 .tabs2{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}
