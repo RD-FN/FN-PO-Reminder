@@ -1,5 +1,5 @@
 /**
- * FN – PO Delivery Deadline Reminder — Google Apps Script backend
+ * FN PO โมเดิร์นเทรด (แจ้งเตือนกำหนดส่ง PO ลูกค้าโมเดิร์นเทรด) — Google Apps Script backend
  * ------------------------------------------------------------------
  * ฐานข้อมูล: Google Sheet ที่ผูกกับสคริปต์นี้ (หรือ Script Property SHEET_ID)
  * ไฟล์ PO / รูปถ่าย: Google Drive โฟลเดอร์ "PO Reminder Files"
@@ -11,11 +11,11 @@
  * หน้าเว็บเรียกทุกคำสั่งผ่าน POST (Content-Type text/plain) {action, token, ...}
  */
 
-const APP_NAME = 'FN PO Reminder';
+const APP_NAME = 'FN PO โมเดิร์นเทรด';
 const TZ = 'Asia/Bangkok';
 const FILES_FOLDER = 'PO Reminder Files';
 const BACKUP_FOLDER = 'PO Reminder Backups';
-const SESSION_DAYS = 30;
+const SESSION_DAYS = 180;          // จำการเข้าสู่ระบบไว้ 180 วัน (ไม่ต้องเข้าใหม่บ่อย)
 const MAX_AUTO_ATTEMPTS = 3;
 const CATCHUP_DAYS = 1;            // ถ้าพลาดรอบแจ้งเตือน ส่งย้อนหลังได้ไม่เกินกี่วัน
 const SENDING_STALE_MIN = 10;      // สถานะ "กำลังส่ง" ค้างเกินกี่นาทีถือว่าล้มเหลว
@@ -23,9 +23,9 @@ const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 const ALLOWED_DOMAIN = 'foodlenoodle.com'; // เข้าด้วย Google ได้เฉพาะบัญชีโดเมนนี้ (แก้ได้ในตั้งค่า)
 const GOOGLE_CLIENT_ID = '95441549750-fkpkblngspbq4tdpsbbj5jtidsnlsuga.apps.googleusercontent.com';               // OAuth Client ID (ตั้งในหน้า ตั้งค่า ได้ด้วย)
 
-const STATUSES = ['new', 'in_progress', 'ready', 'shipped', 'delayed', 'cancelled'];
-const STATUS_TH = { new: 'New PO – รับ PO ใหม่', in_progress: 'In Progress – กำลังดำเนินการ', ready: 'Ready to Ship – พร้อมส่ง',
-  shipped: 'Shipped – จัดส่งแล้ว', delayed: 'Delayed – มีความเสี่ยง/ล่าช้า', cancelled: 'Cancelled – ยกเลิก' };
+const STATUSES = ['new', 'shipped', 'delayed', 'cancelled'];
+const STATUS_TH = { new: 'New PO', shipped: 'จัดส่งแล้ว', delayed: 'ล่าช้า', cancelled: 'ยกเลิก' };
+const QC_PRODUCTS_SHEET_ID = '1I-YOecZH3ta4vUnclPpoubh7ywMQ8XIT1XXxxGQSWiU'; // ชีตสินค้าของระบบ QC เช็คสินค้าก่อนจัดส่ง (ชีต Products)
 const CLOSED = { shipped: 1, cancelled: 1 };
 
 // ---------- ตาราง: [key, หัวคอลัมน์ในชีต] ----------
@@ -53,14 +53,14 @@ const T = {
 const DEFAULT_SETTINGS = [
   ['reminderOffsets', '3,1,0', 'แจ้งเตือนล่วงหน้ากี่วัน (คั่นด้วย , ; 0 = วันกำหนดส่ง)'],
   ['sendHour', '8', 'ชั่วโมงที่เริ่มส่งแจ้งเตือน (0-23, เวลาไทย)'],
-  ['senderName', 'FN PO Reminder', 'ชื่อผู้ส่ง Email'],
+  ['senderName', 'FN PO โมเดิร์นเทรด', 'ชื่อผู้ส่ง Email'],
   ['replyTo', '', 'Email สำหรับตอบกลับ (เว้นว่างได้)'],
   ['ccAll', '', 'Email ที่ได้รับทุกการแจ้งเตือน (คั่นด้วย ,)'],
   ['appUrl', '', 'ลิงก์หน้าเว็บ (ใช้ในปุ่มเปิด PO ใน Email)'],
-  ['requirePhotoOnShip', 'false', 'บังคับแนบรูปก่อนเปลี่ยนเป็น Shipped'],
   ['dueSoonDays', '3', 'ถือว่า "ใกล้กำหนด" เมื่อเหลือไม่เกินกี่วัน'],
   ['backupKeep', '30', 'เก็บไฟล์สำรองย้อนหลังกี่ชุด'],
   ['googleClientId', '', 'OAuth Client ID สำหรับปุ่มเข้าสู่ระบบด้วย Google'],
+  ['productSheetId', '', 'ID ชีตสินค้า (เว้นว่าง = ใช้ชีตของระบบ QC)'],
   ['allowedDomain', 'foodlenoodle.com', 'โดเมน Email ที่เข้าด้วย Google ได้'],
   ['lastJobAt', '', 'ระบบ: เวลาที่ตรวจ PO ครั้งล่าสุด'],
   ['lastJobResult', '', 'ระบบ: ผลการตรวจครั้งล่าสุด'],
@@ -121,6 +121,8 @@ function doPost(e) {
       case 'savePO': need_(user, 'staff'); return json_(withLock_(function () { return { po: savePO_(body.po, user) }; }));
       case 'setStatus': need_(user, 'staff'); return json_(withLock_(function () { return { po: setStatus_(body.id, body.status, body.version, body.note, user) }; }));
       case 'deletePO': need_(user, 'admin'); return json_(withLock_(function () { deletePO_(body.id, user); return {}; }));
+      case 'deletePOs': need_(user, 'admin'); return json_(withLock_(function () { (body.ids || []).forEach(function (id) { deletePO_(id, user); }); return { count: (body.ids || []).length }; }));
+      case 'products': return json_({ products: products_(body.refresh) });
       case 'uploadFile': need_(user, 'staff'); return json_(withLock_(function () { return { file: uploadFile_(body, user) }; }));
       case 'fileData': return json_(fileData_(body.id));
       case 'deleteFile': need_(user, 'staff'); return json_(withLock_(function () { deleteFile_(body.id, user); return {}; }));
@@ -131,6 +133,7 @@ function doPost(e) {
       case 'saveSettings': need_(user, 'admin'); return json_(withLock_(function () { saveSettings_(body.settings); return { settings: settings_() }; }));
       case 'saveCustomer': need_(user, 'admin'); return json_(withLock_(function () { return { item: saveRef_('Customers', body.item) }; }));
       case 'savePerson': need_(user, 'admin'); return json_(withLock_(function () { return { item: saveRef_('People', body.item) }; }));
+      case 'deletePerson': need_(user, 'admin'); return json_(withLock_(function () { deleteRef_('People', body.id); return {}; }));
       case 'listUsers': need_(user, 'admin'); return json_({ users: listUsers_() });
       case 'saveUser': need_(user, 'admin'); return json_(withLock_(function () { return { user: saveUser_(body.user, user) }; }));
       case 'changePassword': return json_(withLock_(function () { changePassword_(user, body.oldPassword, body.newPassword); return {}; }));
@@ -189,7 +192,8 @@ function login_(username, password) {
   const fails = Number(cache.get(ck) || 0);
   if (fails >= 5) throw new Error('ใส่รหัสผิดหลายครั้ง ระบบล็อกบัญชีนี้ไว้ 10 นาที');
   const t = table_('Users');
-  const u = t.rows.filter(function (r) { return r.username === username && isTrue_(r.active); })[0];
+  const u = t.rows.filter(function (r) { return (r.username === username || String(r.email).toLowerCase() === username) && isTrue_(r.active); })[0];
+  if (u && !u.hash) { cache.put(ck, String(fails + 1), 600); throw new Error('บัญชีนี้ยังไม่ได้ตั้งรหัสผ่านสำรอง ให้เข้าด้วย Google ก่อน แล้วกดชื่อมุมขวาบน > ตั้งรหัสผ่าน หรือให้ผู้ดูแลตั้งให้'); }
   if (!u || hashPw_(u.salt, String(password || '')) !== u.hash) {
     cache.put(ck, String(fails + 1), 600);
     throw new Error('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
@@ -321,7 +325,7 @@ function bootstrap_(user) {
     customers: table_('Customers').rows.map(refOut_),
     people: table_('People').rows.map(refOut_),
     pos: table_('POs').rows.filter(function (p) { return !isTrue_(p.deleted); }).map(poOut_),
-    photoCounts: photoCounts_(),
+    fileCounts: fileCounts_(),
     today: today_(),
     lastJobAt: st.lastJobAt, lastJobResult: st.lastJobResult
   };
@@ -330,13 +334,36 @@ function refOut_(r) { return { id: r.id, name: r.name, emails: r.emails || '', e
 function poOut_(p) {
   return { id: p.id, customerId: p.customerId, customer: p.customer, poNumber: p.poNumber, poDate: p.poDate, deliveryDate: p.deliveryDate,
     deliveryTime: p.deliveryTime, items: parse_(p.items, []), responsibleId: p.responsibleId, responsible: p.responsible,
-    recipients: p.recipients, status: p.status, remark: p.remark, createdBy: p.createdBy, createdAt: p.createdAt,
+    recipients: p.recipients, status: STATUSES.indexOf(p.status) < 0 ? 'new' : p.status, remark: p.remark, createdBy: p.createdBy, createdAt: p.createdAt,
     updatedBy: p.updatedBy, updatedAt: p.updatedAt, shippedAt: p.shippedAt, version: Number(p.version) || 1 };
 }
-function photoCounts_() {
+function fileCounts_() {
   const m = {};
-  table_('Files').rows.forEach(function (f) { if (isTrue_(f.deleted)) return; m[f.poId] = m[f.poId] || { photo: 0, po: 0 }; m[f.poId][f.kind === 'photo' ? 'photo' : 'po']++; });
+  table_('Files').rows.forEach(function (f) { if (isTrue_(f.deleted) || f.kind === 'photo') return; m[f.poId] = (m[f.poId] || 0) + 1; });
   return m;
+}
+/** รายการสินค้าจากชีต Products ของระบบ QC (ชื่อ + รูป) เก็บ cache 10 นาที */
+function products_(refresh) {
+  const cache = CacheService.getScriptCache();
+  if (!refresh) { const c = cache.get('products'); if (c) return JSON.parse(c); }
+  const id = String(settings_().productSheetId || QC_PRODUCTS_SHEET_ID).trim();
+  const sh = SpreadsheetApp.openById(id).getSheetByName('Products');
+  if (!sh || sh.getLastRow() < 2) return [];
+  const head = sh.getRange(1, 1, 1, sh.getLastColumn()).getDisplayValues()[0];
+  const col = function (name, def) { const i = head.indexOf(name); return i >= 0 ? i : def; };
+  const ci = { code: col('รหัสสินค้า', 0), name: col('ชื่อสินค้า', 1), unit: col('หน่วย', 3), cat: col('หมวดหมู่', 5), img: col('รูปสินค้า', 6) };
+  const seen = {};
+  const list = sh.getRange(2, 1, sh.getLastRow() - 1, sh.getLastColumn()).getDisplayValues()
+    .map(function (r) { return { code: r[ci.code] || '', name: String(r[ci.name] || '').trim(), unit: r[ci.unit] || '', category: r[ci.cat] || '', image: /^https:\/\//.test(r[ci.img]) ? r[ci.img] : '' }; })
+    .filter(function (p) { if (!p.name || seen[p.name]) return false; seen[p.name] = 1; return true; });
+  try { cache.put('products', JSON.stringify(list), 600); } catch (e) {}
+  return list;
+}
+function deleteRef_(name, id) {
+  const t = table_(name);
+  const r = t.rows.filter(function (x) { return x.id === id; })[0];
+  if (!r) throw new Error('ไม่พบข้อมูล');
+  t.sh.deleteRow(r._row);
 }
 function saveRef_(name, x) {
   const t = table_(name);
@@ -369,7 +396,7 @@ function savePO_(x, user) {
   if (!deliveryDate) throw new Error('กรุณาใส่วันกำหนดส่ง');
   const poDate = x.poDate ? ymd_(x.poDate) : '';
   if (poDate && poDate > deliveryDate) throw new Error('วันที่ PO ต้องไม่เกินวันกำหนดส่ง');
-  const items = (x.items || []).map(function (it) { return { product: String(it.product || '').trim(), qty: String(it.qty == null ? '' : it.qty).trim(), unit: String(it.unit || '').trim() }; })
+  const items = (x.items || []).map(function (it) { const img = String(it.image || '').trim(); return { product: String(it.product || '').trim(), qty: String(it.qty == null ? '' : it.qty).trim(), unit: String(it.unit || '').trim(), image: /^https:\/\//.test(img) ? img.slice(0, 300) : '' }; })
     .filter(function (it) { return it.product; });
   if (!items.length) throw new Error('กรุณาใส่รายการสินค้าอย่างน้อย 1 รายการ');
   const person = table_('People').rows.filter(function (p) { return p.id === x.responsibleId; })[0];
@@ -412,10 +439,6 @@ function setStatus_(id, status, version, note, user) {
   if (!cur) throw new Error('ไม่พบ PO');
   if (version != null && Number(version) !== Number(cur.version)) throw new Error('มีคนแก้ไข PO นี้ไปแล้ว กรุณาโหลดหน้าใหม่');
   if (cur.status === status) return poOut_(cur);
-  if (status === 'shipped' && isTrue_(settings_().requirePhotoOnShip)) {
-    const n = (photoCounts_()[id] || {}).photo || 0;
-    if (!n) throw new Error('ต้องแนบรูปถ่ายอย่างน้อย 1 รูปก่อนเปลี่ยนเป็น Shipped');
-  }
   const oldStatus = cur.status;
   const patch = { status: status, updatedBy: user.name, updatedAt: nowIso_(), version: Number(cur.version) + 1 };
   if (status === 'shipped') patch.shippedAt = nowIso_();
@@ -605,10 +628,10 @@ function buildEmail_(p, off, st) {
   const when = left <= 0 ? 'ส่งวันนี้' : 'อีก ' + left + ' วัน';
   const color = left <= 0 ? '#d4483b' : left <= 1 ? '#d98a00' : '#11875f';
   const url = st.appUrl ? String(st.appUrl).replace(/#.*$/, '').replace(/\/?$/, '/') + '#/po/' + encodeURIComponent(p.id) : '';
-  const subject = '[แจ้งเตือน PO] ' + p.customer + ' · PO ' + p.poNumber + ' · กำหนดส่ง ' + thDate_(p.deliveryDate) + ' (' + when + ')';
+  const subject = '[PO โมเดิร์นเทรด] ' + p.customer + ' · PO ' + p.poNumber + ' · กำหนดส่ง ' + thDate_(p.deliveryDate) + ' (' + when + ')';
   const esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
   const row = function (k, v) { return '<tr><td style="padding:6px 12px;color:#5f7a72;white-space:nowrap;vertical-align:top">' + k + '</td><td style="padding:6px 12px;color:#16302a;font-weight:600">' + v + '</td></tr>'; };
-  const itemsHtml = items.map(function (it) { return esc(it.product) + ' — <b>' + esc(it.qty) + ' ' + esc(it.unit) + '</b>'; }).join('<br>');
+  const itemsHtml = items.map(function (it) { return '<div style="display:flex;align-items:center;gap:8px;margin:2px 0">' + (it.image ? '<img src="' + esc(it.image) + '" width="40" height="40" style="border-radius:6px;object-fit:cover" alt="">' : '') + '<span>' + esc(it.product) + ' — <b>' + esc(it.qty) + ' ' + esc(it.unit) + '</b></span></div>'; }).join('');
   const html = '<div style="font-family:Tahoma,Arial,sans-serif;max-width:600px;margin:auto;border:1px solid #d8ebe3;border-radius:12px;overflow:hidden">' +
     '<div style="background:' + color + ';color:#fff;padding:16px 20px"><div style="font-size:13px;opacity:.9">' + esc(typeLabel_(off)) + '</div>' +
     '<div style="font-size:20px;font-weight:700;margin-top:4px">PO ' + esc(p.poNumber) + ' · ' + esc(when) + '</div></div>' +
@@ -618,7 +641,7 @@ function buildEmail_(p, off, st) {
     row('ผู้รับผิดชอบ', esc(p.responsible || '-')) + row('สถานะปัจจุบัน', esc(STATUS_TH[p.status] || p.status)) +
     (p.remark ? row('หมายเหตุ', esc(p.remark)) : '') + '</table>' +
     (url ? '<div style="padding:4px 20px 20px"><a href="' + url + '" style="display:inline-block;background:#11875f;color:#fff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:700">เปิดดูรายละเอียด PO</a></div>' : '') +
-    '<div style="background:#f1fbf6;color:#5f7a72;font-size:12px;padding:10px 20px">Email อัตโนมัติจาก ' + APP_NAME + ' · เมื่อจัดส่งแล้วกรุณาเปลี่ยนสถานะเป็น Shipped เพื่อหยุดการแจ้งเตือน</div></div>';
+    '<div style="background:#f1fbf6;color:#5f7a72;font-size:12px;padding:10px 20px">Email อัตโนมัติจาก ' + APP_NAME + ' · เมื่อจัดส่งแล้วกรุณาเปลี่ยนสถานะเป็น "จัดส่งแล้ว" เพื่อหยุดการแจ้งเตือน</div></div>';
   const text = typeLabel_(off) + '\nลูกค้า: ' + p.customer + '\nPO: ' + p.poNumber + '\nสินค้า: ' + items.map(function (it) { return it.product + ' ' + it.qty + ' ' + it.unit; }).join(', ') +
     '\nกำหนดส่ง: ' + thDate_(p.deliveryDate) + (p.deliveryTime ? ' ' + p.deliveryTime : '') + ' (' + when + ')\nผู้รับผิดชอบ: ' + (p.responsible || '-') +
     '\nสถานะ: ' + (STATUS_TH[p.status] || p.status) + (url ? '\nเปิดดู: ' + url : '');
@@ -660,7 +683,7 @@ function dailyBackup() {
 // ======================================================================
 // Settings
 // ======================================================================
-const EDITABLE_SETTINGS = ['reminderOffsets', 'sendHour', 'senderName', 'replyTo', 'ccAll', 'appUrl', 'requirePhotoOnShip', 'dueSoonDays', 'backupKeep', 'googleClientId', 'allowedDomain'];
+const EDITABLE_SETTINGS = ['reminderOffsets', 'sendHour', 'senderName', 'replyTo', 'ccAll', 'appUrl', 'dueSoonDays', 'backupKeep', 'googleClientId', 'allowedDomain', 'productSheetId'];
 function readSettingsRaw_() { const o = {}; table_('Settings').rows.forEach(function (r) { o[r.key] = r.value; }); return o; }
 function settings_() {
   const o = {}; DEFAULT_SETTINGS.forEach(function (d) { o[d[0]] = d[1]; });
