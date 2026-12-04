@@ -39,7 +39,7 @@ const T = {
     ['deliveryDate','กำหนดส่ง'],['deliveryTime','เวลาส่ง'],['itemsText','สินค้า'],['items','items_json'],
     ['responsibleId','รหัสผู้รับผิดชอบ'],['responsible','ผู้รับผิดชอบ'],['recipients','Email ผู้รับแจ้งเตือน'],
     ['status','สถานะ'],['remark','หมายเหตุ'],['createdBy','สร้างโดย'],['createdAt','สร้างเมื่อ'],['updatedBy','แก้ไขโดย'],
-    ['updatedAt','แก้ไขเมื่อ'],['shippedAt','จัดส่งเมื่อ'],['deleted','ลบแล้ว'],['version','version']],
+    ['updatedAt','แก้ไขเมื่อ'],['shippedAt','จัดส่งเมื่อ'],['deleted','ลบแล้ว'],['version','version'],['bookedDate','วันนัดส่งจริง (book)']],
   Files: [['id','รหัส'],['poId','รหัส PO'],['kind','ประเภท'],['name','ชื่อไฟล์'],['mime','mime'],['size','ขนาด'],
     ['driveId','Drive ID'],['url','ลิงก์ Drive'],['caption','คำอธิบาย'],['uploadedBy','อัปโหลดโดย'],['uploadedAt','อัปโหลดเมื่อ'],['deleted','ลบแล้ว']],
   Reminders: [['key','reminderKey'],['poId','รหัส PO'],['poNumber','เลขที่ PO'],['offset','ล่วงหน้า(วัน)'],['dueDate','วันแจ้ง'],
@@ -120,6 +120,7 @@ function doPost(e) {
       case 'bootstrap': return json_(bootstrap_(user));
       case 'getPO': return json_(getPODetail_(body.id));
       case 'savePO': need_(user, 'staff'); return json_(withLock_(function () { return { po: savePO_(body.po, user) }; }));
+      case 'setBooked': need_(user, 'staff'); return json_(withLock_(function () { return { po: setBooked_(body.id, body.bookedDate, body.version, user) }; }));
       case 'setStatus': need_(user, 'staff'); return json_(withLock_(function () { return { po: setStatus_(body.id, body.status, body.version, body.note, user) }; }));
       case 'deletePO': need_(user, 'admin'); return json_(withLock_(function () { deletePO_(body.id, user); return {}; }));
       case 'deletePOs': need_(user, 'admin'); return json_(withLock_(function () { (body.ids || []).forEach(function (id) { deletePO_(id, user); }); return { count: (body.ids || []).length }; }));
@@ -334,7 +335,7 @@ function bootstrap_(user) {
 }
 function refOut_(r) { return { id: r.id, name: r.name, emails: r.emails || '', email: r.email || '', active: isTrue_(r.active) }; }
 function poOut_(p) {
-  return { id: p.id, customerId: p.customerId, customer: p.customer, poNumber: p.poNumber, poDate: p.poDate, deliveryDate: p.deliveryDate,
+  return { id: p.id, customerId: p.customerId, customer: p.customer, poNumber: p.poNumber, poDate: p.poDate, deliveryDate: p.deliveryDate, bookedDate: ymd_(p.bookedDate) || '', dueDate: eff_(p),
     deliveryTime: p.deliveryTime, items: parse_(p.items, []), responsibleId: p.responsibleId, responsible: p.responsible,
     recipients: p.recipients, status: STATUSES.indexOf(p.status) < 0 ? 'new' : p.status, remark: p.remark, createdBy: p.createdBy, createdAt: p.createdAt,
     updatedBy: p.updatedBy, updatedAt: p.updatedAt, shippedAt: p.shippedAt, version: Number(p.version) || 1 };
@@ -401,6 +402,8 @@ function savePO_(x, user) {
   const deliveryDate = ymd_(x.deliveryDate);
   if (!deliveryDate) throw new Error('กรุณาใส่วันกำหนดส่ง');
   const poDate = x.poDate ? ymd_(x.poDate) : '';
+  const bookedDate = x.bookedDate ? ymd_(x.bookedDate) : '';
+  if (x.bookedDate && !bookedDate) throw new Error('วันนัดส่งจริงไม่ถูกต้อง');
   if (poDate && poDate > deliveryDate) throw new Error('วันที่ PO ต้องไม่เกินวันกำหนดส่ง');
   const items = (x.items || []).map(function (it) { const img = String(it.image || '').trim(); return { product: String(it.product || '').trim(), qty: String(it.qty == null ? '' : it.qty).trim(), unit: String(it.unit || '').trim(), image: /^https:\/\//.test(img) ? img.slice(0, 300) : '' }; })
     .filter(function (it) { return it.product; });
@@ -412,7 +415,7 @@ function savePO_(x, user) {
   if (dup) throw new Error('PO เลขนี้ของ ' + cust.name + ' มีอยู่แล้วในระบบ');
 
   const data = {
-    customerId: cust.id, customer: cust.name, poNumber: poNumber, poDate: poDate, deliveryDate: deliveryDate,
+    customerId: cust.id, customer: cust.name, poNumber: poNumber, poDate: poDate, deliveryDate: deliveryDate, bookedDate: bookedDate,
     deliveryTime: String(x.deliveryTime || '').trim(), items: JSON.stringify(items),
     itemsText: items.map(function (it) { return it.product + ' ' + it.qty + ' ' + it.unit; }).join(' | '),
     responsibleId: person ? person.id : '', responsible: person ? person.name : String(x.responsible || ''),
@@ -422,12 +425,12 @@ function savePO_(x, user) {
     const cur = t.rows.filter(function (p) { return p.id === x.id && !isTrue_(p.deleted); })[0];
     if (!cur) throw new Error('ไม่พบ PO นี้ (อาจถูกลบไปแล้ว)');
     if (Number(x.version) !== Number(cur.version)) throw new Error('มีคนแก้ไข PO นี้ไปแล้ว กรุณาโหลดหน้าใหม่ก่อนแก้ไข');
-    const labels = { customer: 'ลูกค้า', poNumber: 'เลขที่ PO', poDate: 'วันที่ PO', deliveryDate: 'กำหนดส่ง', deliveryTime: 'เวลาส่ง',
+    const labels = { customer: 'ลูกค้า', poNumber: 'เลขที่ PO', poDate: 'วันที่ PO', deliveryDate: 'กำหนดส่ง', bookedDate: 'วันนัดส่งจริง (book)', deliveryTime: 'เวลาส่ง',
       itemsText: 'สินค้า', responsible: 'ผู้รับผิดชอบ', recipients: 'Email ผู้รับ', remark: 'หมายเหตุ' };
     Object.keys(labels).forEach(function (k) {
-      if (String(cur[k]) !== String(data[k])) history_(cur.id, poNumber, user, k === 'deliveryDate' ? 'เปลี่ยนกำหนดส่ง' : 'แก้ไข', labels[k], cur[k], data[k]);
+      if (String(cur[k]) !== String(data[k])) history_(cur.id, poNumber, user, k === 'deliveryDate' ? 'เปลี่ยนกำหนดส่ง' : k === 'bookedDate' ? 'เปลี่ยนวันนัดส่ง' : 'แก้ไข', labels[k], cur[k], data[k]);
     });
-    if (cur.deliveryDate !== data.deliveryDate) cancelPendingReminders_(cur.id, 'เปลี่ยนกำหนดส่งเป็น ' + data.deliveryDate);
+    if (eff_(cur) !== eff_(data)) cancelPendingReminders_(cur.id, 'เปลี่ยนวันส่งเป็น ' + eff_(data));
     data.updatedBy = user.name; data.updatedAt = nowIso_(); data.version = Number(cur.version) + 1;
     update_(t, cur._row, data);
     return poOut_(Object.assign({}, cur, data));
@@ -435,10 +438,26 @@ function savePO_(x, user) {
   data.id = uid_('PO'); data.status = 'new'; data.createdBy = user.name; data.createdAt = nowIso_();
   data.updatedBy = user.name; data.updatedAt = data.createdAt; data.shippedAt = ''; data.deleted = 'FALSE'; data.version = 1;
   append_('POs', data);
-  history_(data.id, poNumber, user, 'สร้าง PO', '', '', 'กำหนดส่ง ' + deliveryDate);
+  history_(data.id, poNumber, user, 'สร้าง PO', '', '', 'กำหนดส่ง ' + deliveryDate + (bookedDate ? ' · นัดส่ง ' + bookedDate : ''));
   const out = poOut_(data);
   out.notified = notifyNewPO_(data, 'new:' + user.username);
   return out;
+}
+/** เปลี่ยนวันนัดส่งจริง (book) อย่างเดียว — แจ้งเตือนเลื่อนตามวันใหม่ */
+function setBooked_(id, date, version, user) {
+  const t = table_('POs');
+  const cur = t.rows.filter(function (p) { return p.id === id && !isTrue_(p.deleted); })[0];
+  if (!cur) throw new Error('ไม่พบ PO');
+  if (version != null && Number(version) !== Number(cur.version)) throw new Error('มีคนแก้ไข PO นี้ไปแล้ว กรุณาโหลดหน้าใหม่');
+  const d = date ? ymd_(date) : '';
+  if (date && !d) throw new Error('วันนัดส่งไม่ถูกต้อง');
+  if (d === (ymd_(cur.bookedDate) || '')) return poOut_(cur);
+  const patch = { bookedDate: d, updatedBy: user.name, updatedAt: nowIso_(), version: Number(cur.version) + 1 };
+  const next = Object.assign({}, cur, patch);
+  update_(t, cur._row, patch);
+  history_(id, cur.poNumber, user, 'เปลี่ยนวันนัดส่ง', 'วันนัดส่งจริง (book)', ymd_(cur.bookedDate) || '', d || '(ใช้กำหนดส่งใน PO)');
+  if (eff_(cur) !== eff_(next)) cancelPendingReminders_(id, 'เปลี่ยนวันส่งเป็น ' + eff_(next));
+  return poOut_(next);
 }
 function setStatus_(id, status, version, note, user) {
   if (STATUSES.indexOf(status) < 0) throw new Error('สถานะไม่ถูกต้อง');
@@ -523,6 +542,8 @@ function offsets_(st) {
 }
 function typeLabel_(off) { return off === 'new' ? 'New PO – แจ้ง PO ใหม่' : off === 0 ? 'Due Today – วันกำหนดส่ง' : off === 1 ? '1 Day Before – ล่วงหน้า 1 วัน' : off + ' Days Before – ล่วงหน้า ' + off + ' วัน'; }
 function reminderKey_(poId, off, deliveryDate) { return poId + '|' + off + '|' + deliveryDate; }
+/** วันที่ใช้แจ้งเตือน/นับเลยกำหนด: วันนัดส่งจริง (book) ถ้ามี ไม่งั้นกำหนดส่งใน PO */
+function eff_(p) { return ymd_(p.bookedDate) || p.deliveryDate; }
 
 /** รอบแจ้งเตือนของ PO พร้อมสถานะ (ใช้แสดงในหน้า PO) */
 function scheduleFor_(p) {
@@ -530,7 +551,7 @@ function scheduleFor_(p) {
   const rem = {};
   table_('Reminders').rows.forEach(function (r) { if (r.poId === p.id) rem[r.key] = r; });
   const list = offsets_(st).map(function (off) {
-    const due = addDays_(p.deliveryDate, -off), key = reminderKey_(p.id, off, p.deliveryDate), r = rem[key];
+    const due = addDays_(eff_(p), -off), key = reminderKey_(p.id, off, eff_(p)), r = rem[key];
     let state = r ? r.status : (CLOSED[p.status] ? 'stopped' : due < today ? 'missed' : 'scheduled');
     return { offset: off, type: typeLabel_(off), dueDate: due, key: key, state: state, sentAt: r ? r.sentAt : '', attempts: r ? Number(r.attempts) : 0, error: r ? r.lastError : '' };
   });
@@ -553,7 +574,7 @@ function reminderJob(triggeredBy) {
     const offs = offsets_(st);
     const rt = table_('Reminders');
     const remByKey = {}; rt.rows.forEach(function (r) { remByKey[r.key] = r; });
-    const pos = table_('POs').rows.filter(function (p) { return !isTrue_(p.deleted) && !CLOSED[p.status] && p.deliveryDate >= today; });
+    const pos = table_('POs').rows.filter(function (p) { return !isTrue_(p.deleted) && !CLOSED[p.status] && eff_(p) >= today; });
     // แจ้ง PO ใหม่ที่ส่งไม่สำเร็จ → ลองใหม่ (ไม่รอเวลาส่ง)
     rt.rows.forEach(function (r) {
       if (r.offset !== 'new' || r.status !== 'failed' || Number(r.attempts) >= MAX_AUTO_ATTEMPTS || diffDays_(r.dueDate, today) > CATCHUP_DAYS) return;
@@ -563,12 +584,12 @@ function reminderJob(triggeredBy) {
     if (hour >= Number(st.sendHour || 8) || triggeredBy !== 'auto') {
       pos.forEach(function (p) {
         // เลือกรอบที่ใกล้วันส่งที่สุดที่ถึงกำหนดแล้ว (ไม่ส่งรอบเก่าที่ถูกแทนแล้ว)
-        const dueOffs = offs.filter(function (o) { return addDays_(p.deliveryDate, -o) <= today; });
+        const dueOffs = offs.filter(function (o) { return addDays_(eff_(p), -o) <= today; });
         if (!dueOffs.length) return;
         const off = Math.min.apply(null, dueOffs);
-        const due = addDays_(p.deliveryDate, -off);
+        const due = addDays_(eff_(p), -off);
         if (diffDays_(due, today) > CATCHUP_DAYS) return;
-        const key = reminderKey_(p.id, off, p.deliveryDate);
+        const key = reminderKey_(p.id, off, eff_(p));
         const r = remByKey[key];
         if (r) {
           if (r.status === 'sent' || r.status === 'cancelled' || r.status === 'skipped') return;
@@ -594,7 +615,7 @@ function sendReminder_(p, off, key, by, st) {
   const rt = table_('Reminders');
   let r = rt.rows.filter(function (x) { return x.key === key; })[0];
   const attempt = (r ? Number(r.attempts) || 0 : 0) + 1;
-  const base = { key: key, poId: p.id, poNumber: p.poNumber, offset: off, dueDate: off === 'new' ? today_() : addDays_(p.deliveryDate, -off), deliveryDate: p.deliveryDate,
+  const base = { key: key, poId: p.id, poNumber: p.poNumber, offset: off, dueDate: off === 'new' ? today_() : addDays_(eff_(p), -off), deliveryDate: eff_(p),
     status: 'sending', attempts: attempt, updatedAt: nowIso_() };
   if (r) update_(rt, r._row, base); else append_('Reminders', Object.assign({ lastError: '', sentAt: '' }, base));
   SpreadsheetApp.flush();
@@ -623,7 +644,7 @@ function sendReminder_(p, off, key, by, st) {
 function notifyNewPO_(p, by) {
   const st = settings_();
   if (!isTrue_(st.notifyOnNew)) return 'off';
-  try { return sendReminder_(p, 'new', reminderKey_(p.id, 'new', p.deliveryDate), by, st); }
+  try { return sendReminder_(p, 'new', reminderKey_(p.id, 'new', eff_(p)), by, st); }
   catch (e) { return 'failed'; }
 }
 function retryReminder_(key, user) {
@@ -636,7 +657,7 @@ function retryReminder_(key, user) {
     const p = table_('POs').rows.filter(function (x) { return x.id === r.poId && !isTrue_(x.deleted); })[0];
     if (!p) throw new Error('ไม่พบ PO');
     if (CLOSED[p.status]) throw new Error('PO นี้ปิดแล้ว (' + p.status + ') ไม่ต้องแจ้งเตือน');
-    if (p.deliveryDate !== r.deliveryDate && r.offset !== 'new') throw new Error('กำหนดส่งเปลี่ยนแล้ว รอบนี้ถูกแทนด้วยรอบใหม่');
+    if (eff_(p) !== r.deliveryDate && r.offset !== 'new') throw new Error('กำหนดส่งเปลี่ยนแล้ว รอบนี้ถูกแทนด้วยรอบใหม่');
     const res = sendReminder_(p, r.offset === 'new' ? 'new' : Number(r.offset), key, 'retry:' + user.username, settings_());
     return { result: res };
   } finally { SpreadsheetApp.flush(); lock.releaseLock(); }
@@ -658,27 +679,28 @@ function cancelPendingReminders_(poId, reason) {
 }
 function buildEmail_(p, off, st) {
   const items = parse_(p.items, []);
-  const left = diffDays_(today_(), p.deliveryDate);
+  const due = eff_(p), booked = ymd_(p.bookedDate) && ymd_(p.bookedDate) !== p.deliveryDate;
+  const left = diffDays_(today_(), due);
   const isNew = off === 'new';
   const when = left < 0 ? 'เลยกำหนด ' + (-left) + ' วัน' : left === 0 ? 'ส่งวันนี้' : 'อีก ' + left + ' วัน';
   const color = isNew ? '#2563a8' : left <= 0 ? '#d4483b' : left <= 1 ? '#d98a00' : '#11875f';
   const url = st.appUrl ? String(st.appUrl).replace(/#.*$/, '').replace(/\/?$/, '/') + '#/po/' + encodeURIComponent(p.id) : '';
-  const subject = '[PO โมเดิร์นเทรด] ' + (isNew ? 'PO ใหม่ · ' : '') + p.customer + ' · PO ' + p.poNumber + ' · กำหนดส่ง ' + thDate_(p.deliveryDate) + ' (' + when + ')';
+  const subject = '[PO โมเดิร์นเทรด] ' + (isNew ? 'PO ใหม่ · ' : '') + p.customer + ' · PO ' + p.poNumber + ' · ' + (booked ? 'นัดส่ง ' : 'กำหนดส่ง ') + thDate_(due) + ' (' + when + ')';
   const esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
   const row = function (k, v) { return '<tr><td style="padding:6px 12px;color:#5f7a72;white-space:nowrap;vertical-align:top">' + k + '</td><td style="padding:6px 12px;color:#16302a;font-weight:600">' + v + '</td></tr>'; };
   const itemsHtml = items.map(function (it) { return '<div style="display:flex;align-items:center;gap:8px;margin:2px 0">' + (it.image ? '<img src="' + esc(it.image) + '" width="40" height="40" style="border-radius:6px;object-fit:cover" alt="">' : '') + '<span>' + esc(it.product) + ' — <b>' + esc(it.qty) + ' ' + esc(it.unit) + '</b></span></div>'; }).join('');
   const html = '<div style="font-family:Tahoma,Arial,sans-serif;max-width:600px;margin:auto;border:1px solid #d8ebe3;border-radius:12px;overflow:hidden">' +
     '<div style="background:' + color + ';color:#fff;padding:16px 20px"><div style="font-size:13px;opacity:.9">' + esc(typeLabel_(off)) + '</div>' +
-    '<div style="font-size:20px;font-weight:700;margin-top:4px">' + (isNew ? 'ลง PO ใหม่ · ' : '') + 'PO ' + esc(p.poNumber) + ' · ' + (isNew ? 'กำหนดส่ง ' + esc(thDate_(p.deliveryDate)) + ' (' + esc(when) + ')' : esc(when)) + '</div></div>' +
+    '<div style="font-size:20px;font-weight:700;margin-top:4px">' + (isNew ? 'ลง PO ใหม่ · ' : '') + 'PO ' + esc(p.poNumber) + ' · ' + (isNew ? (booked ? 'นัดส่ง ' : 'กำหนดส่ง ') + esc(thDate_(due)) + ' (' + esc(when) + ')' : esc(when)) + '</div></div>' +
     '<table style="border-collapse:collapse;width:100%;font-size:14px;margin:8px 0">' +
     row('ลูกค้า', esc(p.customer)) + row('เลขที่ PO', esc(p.poNumber)) + row('สินค้า / จำนวน', itemsHtml) +
-    row('กำหนดส่ง', esc(thDate_(p.deliveryDate)) + (p.deliveryTime ? ' เวลา ' + esc(p.deliveryTime) : '')) +
+    (booked ? row('วันนัดส่งจริง (book)', '<b>' + esc(thDate_(due)) + '</b>' + (p.deliveryTime ? ' เวลา ' + esc(p.deliveryTime) : '')) + row('กำหนดส่งใน PO', esc(thDate_(p.deliveryDate))) : row('กำหนดส่ง', esc(thDate_(p.deliveryDate)) + (p.deliveryTime ? ' เวลา ' + esc(p.deliveryTime) : ''))) +
     row('ผู้รับผิดชอบ', esc(p.responsible || '-')) + row('สถานะปัจจุบัน', esc(STATUS_TH[p.status] || p.status)) +
     (p.remark ? row('หมายเหตุ', esc(p.remark)) : '') + (isNew ? row('บันทึกโดย', esc(p.createdBy || '-')) : '') + '</table>' +
     (url ? '<div style="padding:4px 20px 20px"><a href="' + url + '" style="display:inline-block;background:#11875f;color:#fff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:700">เปิดดูรายละเอียด PO</a></div>' : '') +
     '<div style="background:#f1fbf6;color:#5f7a72;font-size:12px;padding:10px 20px">Email อัตโนมัติจาก ' + APP_NAME + ' · เมื่อจัดส่งแล้วกรุณาเปลี่ยนสถานะเป็น "จัดส่งแล้ว" เพื่อหยุดการแจ้งเตือน</div></div>';
   const text = typeLabel_(off) + '\nลูกค้า: ' + p.customer + '\nPO: ' + p.poNumber + '\nสินค้า: ' + items.map(function (it) { return it.product + ' ' + it.qty + ' ' + it.unit; }).join(', ') +
-    '\nกำหนดส่ง: ' + thDate_(p.deliveryDate) + (p.deliveryTime ? ' ' + p.deliveryTime : '') + ' (' + when + ')\nผู้รับผิดชอบ: ' + (p.responsible || '-') +
+    (booked ? '\nวันนัดส่งจริง (book): ' : '\nกำหนดส่ง: ') + thDate_(due) + (p.deliveryTime ? ' ' + p.deliveryTime : '') + ' (' + when + ')\nผู้รับผิดชอบ: ' + (p.responsible || '-') +
     '\nสถานะ: ' + (STATUS_TH[p.status] || p.status) + (url ? '\nเปิดดู: ' + url : '');
   return { subject: subject, html: html, text: text };
 }
