@@ -1,7 +1,11 @@
 /* FN PO โมเดิร์นเทรด (PO Reminder) — frontend (GitHub Pages) → Google Apps Script backend */
 "use strict";
-const APP_VERSION = "1.3.2";
+const APP_VERSION = "1.4.0";
 const CHANGELOG = [
+  { v: "1.4.0", date: "2026-12-04", items: [
+    "เพิ่ม \"วันนัดส่งจริง (book)\" กรณีโทรนัด DC แล้วได้วันส่งไม่ตรงกับ PO — ระบบแจ้งเตือนและนับเลยกำหนดตามวันนัดส่ง โดยยังเก็บกำหนดส่งใน PO ไว้",
+    "หน้า PO มีปุ่ม \"นัดส่ง / เลื่อนวัน\" เปลี่ยนวันนัดส่งได้ทันทีโดยไม่ต้องเข้าแก้ไข PO"
+  ] },
   { v: "1.3.2", date: "2026-12-02", items: [
     "หน้ารายการ PO เพิ่มตัวกรอง \"ยกเลิก\""
   ] },
@@ -46,6 +50,9 @@ const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&a
 const IS_TOUCH = matchMedia("(pointer:coarse)").matches;
 const ST_SHORT = { new: "New PO", shipped: "จัดส่งแล้ว", delayed: "ล่าช้า", cancelled: "ยกเลิก" };
 const CLOSED = { shipped: 1, cancelled: 1 };
+/** วันส่งที่ใช้จริง: วันนัดส่ง (book) ถ้ามี ไม่งั้นกำหนดส่งใน PO */
+const due = p => p.bookedDate || p.deliveryDate;
+const isBooked = p => !!p.bookedDate && p.bookedDate !== p.deliveryDate;
 const TH_M = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
 
 const S = { token: localStorage.getItem("po_token") || "", user: null, data: null, cache: {}, products: null, selMode: false, sel: new Set(), filter: { q: "", customer: "", person: "", status: "", from: "", to: "", quick: "open" }, sort: { key: "deliveryDate", dir: 1 } };
@@ -58,7 +65,7 @@ function thDateTime(iso) { if (!iso) return "-"; const d = new Date(iso); if (is
 function dayParts(ymd) { const [y, m, d] = ymd.split("-").map(Number); return { d, m: TH_M[m - 1] }; }
 function urgency(p) {
   if (CLOSED[p.status]) return "closed";
-  const left = diffDays(todayYmd(), p.deliveryDate);
+  const left = diffDays(todayYmd(), due(p));
   if (left < 0) return "overdue";
   if (left === 0) return "today";
   if (left <= Number((S.data && S.data.settings.dueSoonDays) || 3)) return "soon";
@@ -67,7 +74,7 @@ function urgency(p) {
 function dueText(p) {
   if (p.status === "shipped") return `<span class="due u-ok">ส่งแล้ว</span>`;
   if (p.status === "cancelled") return `<span class="due u-closed">ยกเลิก</span>`;
-  const left = diffDays(todayYmd(), p.deliveryDate);
+  const left = diffDays(todayYmd(), due(p));
   if (left < 0) return `<span class="due u-overdue">เลยกำหนด ${-left} วัน</span>`;
   if (left === 0) return `<span class="due u-overdue">ส่งวันนี้</span>`;
   return `<span class="due ${left <= Number(S.data.settings.dueSoonDays || 3) ? "u-soon" : "u-ok"}">อีก ${left} วัน</span>`;
@@ -263,13 +270,13 @@ function route() {
 function renderDashboard(m) {
   const pos = S.data.pos, t = todayYmd();
   const open = pos.filter(p => !CLOSED[p.status]);
-  const over = open.filter(p => p.deliveryDate < t).sort((a, b) => a.deliveryDate.localeCompare(b.deliveryDate));
-  const todayList = open.filter(p => p.deliveryDate === t);
-  const soon = open.filter(p => ["soon"].includes(urgency(p))).sort((a, b) => a.deliveryDate.localeCompare(b.deliveryDate));
+  const over = open.filter(p => due(p) < t).sort((a, b) => due(a).localeCompare(due(b)));
+  const todayList = open.filter(p => due(p) === t);
+  const soon = open.filter(p => ["soon"].includes(urgency(p))).sort((a, b) => due(a).localeCompare(due(b)));
   const shipped = pos.filter(p => p.status === "shipped");
-  const upcoming = open.filter(p => urgency(p) === "ok").sort((a, b) => a.deliveryDate.localeCompare(b.deliveryDate)).slice(0, 6);
-  const li = p => `<li class="u-${urgency(p)}"><a href="#/po/${encodeURIComponent(p.id)}"><div class="datebox"><b>${dayParts(p.deliveryDate).d}</b><small>${dayParts(p.deliveryDate).m}</small></div>
-    <div class="meta"><b>${esc(p.customer)} · PO ${esc(p.poNumber)}</b><small>${esc(itemsLine(p))}</small><small>ผู้รับผิดชอบ: ${esc(p.responsible || "-")}${p.deliveryTime ? " · เวลา " + esc(p.deliveryTime) : ""}</small></div>
+  const upcoming = open.filter(p => urgency(p) === "ok").sort((a, b) => due(a).localeCompare(due(b))).slice(0, 6);
+  const li = p => `<li class="u-${urgency(p)}"><a href="#/po/${encodeURIComponent(p.id)}"><div class="datebox"><b>${dayParts(due(p)).d}</b><small>${dayParts(due(p)).m}</small></div>
+    <div class="meta"><b>${esc(p.customer)} · PO ${esc(p.poNumber)}</b><small>${esc(itemsLine(p))}</small><small>${isBooked(p) ? `📅 นัดส่ง (PO ${thDate(p.deliveryDate, true)}) · ` : ""}ผู้รับผิดชอบ: ${esc(p.responsible || "-")}${p.deliveryTime ? " · เวลา " + esc(p.deliveryTime) : ""}</small></div>
     <div style="text-align:right">${chip(p.status)}<br>${dueText(p)}</div></a></li>`;
   const list = (arr, emptyText) => arr.length ? `<ul class="alert-list">${arr.map(li).join("")}</ul>` : `<p class="empty">${emptyText}</p>`;
   m.innerHTML = `
@@ -305,20 +312,21 @@ function filtered() {
     if (f.quick === "open" && CLOSED[p.status]) return false;
     if (f.quick === "soon" && !(u === "soon" || u === "today")) return false;
     if (f.quick === "overdue" && u !== "overdue") return false;
-    if (f.quick === "today" && !(p.deliveryDate === t && !CLOSED[p.status])) return false;
+    if (f.quick === "today" && !(due(p) === t && !CLOSED[p.status])) return false;
     if (f.quick === "shipped" && p.status !== "shipped") return false;
     if (f.quick === "delayed" && p.status !== "delayed") return false;
     if (f.quick === "cancelled" && p.status !== "cancelled") return false;
     if (f.customer && p.customerId !== f.customer) return false;
     if (f.person && p.responsibleId !== f.person) return false;
     if (f.status && p.status !== f.status) return false;
-    if (f.from && p.deliveryDate < f.from) return false;
-    if (f.to && p.deliveryDate > f.to) return false;
+    if (f.from && due(p) < f.from) return false;
+    if (f.to && due(p) > f.to) return false;
     if (q && !(`${p.poNumber} ${p.customer} ${itemsLine(p)} ${p.responsible} ${p.remark}`.toLowerCase().includes(q))) return false;
     return true;
   });
   const { key, dir } = S.sort;
-  arr.sort((a, b) => String(a[key] || "").localeCompare(String(b[key] || ""), "th", { numeric: true }) * dir || a.deliveryDate.localeCompare(b.deliveryDate));
+  const val = x => key === "deliveryDate" ? due(x) : String(x[key] || "");
+  arr.sort((a, b) => val(a).localeCompare(val(b), "th", { numeric: true }) * dir || due(a).localeCompare(due(b)));
   return arr;
 }
 function renderList(m) {
@@ -349,12 +357,12 @@ function renderList(m) {
     const th = (k, l) => `<th class="sort ${S.sort.key === k ? (S.sort.dir > 0 ? "asc" : "desc") : ""}" data-s="${k}">${l}</th>`;
     out.innerHTML = !arr.length ? `<div class="card empty">ไม่พบ PO ตามเงื่อนไข${isRole("staff") ? ` · <a href="#/new">เพิ่ม PO ใหม่</a>` : ""}</div>` : `
     <p class="hint" style="margin-bottom:8px">พบ ${arr.length} รายการ</p>
-    <div class="tablewrap respond"><table class="t"><thead><tr>${sm ? "<th></th>" : ""}${th("deliveryDate", "กำหนดส่ง")}<th>เหลือ</th>${th("customer", "ลูกค้า")}${th("poNumber", "เลขที่ PO")}<th>สินค้า</th>${th("responsible", "ผู้รับผิดชอบ")}${th("status", "สถานะ")}<th>ไฟล์</th></tr></thead>
-    <tbody>${arr.map(p => `<tr class="click u-${urgency(p)} ${S.sel.has(p.id) ? "picked" : ""}" data-id="${esc(p.id)}">${sm ? `<td>${ck(p)}</td>` : ""}<td class="num">${thDate(p.deliveryDate, true)}${p.deliveryTime ? `<br><small class="muted">${esc(p.deliveryTime)}</small>` : ""}</td><td>${dueText(p)}</td>
+    <div class="tablewrap respond"><table class="t"><thead><tr>${sm ? "<th></th>" : ""}${th("deliveryDate", "วันส่ง")}<th>เหลือ</th>${th("customer", "ลูกค้า")}${th("poNumber", "เลขที่ PO")}<th>สินค้า</th>${th("responsible", "ผู้รับผิดชอบ")}${th("status", "สถานะ")}<th>ไฟล์</th></tr></thead>
+    <tbody>${arr.map(p => `<tr class="click u-${urgency(p)} ${S.sel.has(p.id) ? "picked" : ""}" data-id="${esc(p.id)}">${sm ? `<td>${ck(p)}</td>` : ""}<td class="num">${thDate(due(p), true)}${isBooked(p) ? ` <span class="bk" title="วันนัดส่งจริง (book)">นัดส่ง</span><br><small class="muted">PO ${thDate(p.deliveryDate, true)}</small>` : ""}${p.deliveryTime ? `<br><small class="muted">${esc(p.deliveryTime)}</small>` : ""}</td><td>${dueText(p)}</td>
       <td>${esc(p.customer)}</td><td><b>${esc(p.poNumber)}</b></td><td class="prod">${esc(itemsLine(p))}</td><td>${esc(p.responsible || "-")}</td><td>${chip(p.status)}</td>
       <td class="muted num">${fc[p.id] ? `📄 ${fc[p.id]}` : "-"}</td></tr>`).join("")}</tbody></table></div>
     <div class="pocards">${arr.map(p => `<a class="pocard u-${urgency(p)} ${S.sel.has(p.id) ? "picked" : ""}" data-id="${esc(p.id)}" href="#/po/${encodeURIComponent(p.id)}"><div class="l1"><b>${ck(p)}${esc(p.customer)} · ${esc(p.poNumber)}</b>${chip(p.status)}</div>
-      <div class="l1" style="margin-top:4px"><span class="num">ส่ง ${thDate(p.deliveryDate, true)}${p.deliveryTime ? " " + esc(p.deliveryTime) : ""}</span>${dueText(p)}</div>
+      <div class="l1" style="margin-top:4px"><span class="num">ส่ง ${thDate(due(p), true)}${p.deliveryTime ? " " + esc(p.deliveryTime) : ""}${isBooked(p) ? ` <span class="bk">นัดส่ง</span> <small class="muted">PO ${thDate(p.deliveryDate, true)}</small>` : ""}</span>${dueText(p)}</div>
       <div class="l2">${esc(itemsLine(p))}</div><div class="l2">ผู้รับผิดชอบ: ${esc(p.responsible || "-")}</div></a>`).join("")}</div>`;
     const toggle = id => { S.sel.has(id) ? S.sel.delete(id) : S.sel.add(id); $$(`[data-id="${CSS.escape(id)}"]`, out).forEach(el => { el.classList.toggle("picked", S.sel.has(id)); const c = el.querySelector(".selck"); if (c) c.checked = S.sel.has(id); }); updSel(); };
     $$("[data-id]", out).forEach(el => el.onclick = e => {
@@ -384,8 +392,8 @@ function renderList(m) {
   draw();
 }
 function downloadCsv(arr) {
-  const rows = [["ลูกค้า", "เลขที่ PO", "วันที่ PO", "กำหนดส่ง", "เวลาส่ง", "สินค้า", "ผู้รับผิดชอบ", "สถานะ", "หมายเหตุ"]]
-    .concat(arr.map(p => [p.customer, p.poNumber, p.poDate, p.deliveryDate, p.deliveryTime, itemsLine(p), p.responsible, ST_SHORT[p.status], p.remark]));
+  const rows = [["ลูกค้า", "เลขที่ PO", "วันที่ PO", "กำหนดส่งใน PO", "วันนัดส่งจริง (book)", "เวลาส่ง", "สินค้า", "ผู้รับผิดชอบ", "สถานะ", "หมายเหตุ"]]
+    .concat(arr.map(p => [p.customer, p.poNumber, p.poDate, p.deliveryDate, p.bookedDate || "", p.deliveryTime, itemsLine(p), p.responsible, ST_SHORT[p.status], p.remark]));
   const csv = "﻿" + rows.map(r => r.map(v => `"${String(v == null ? "" : v).replace(/"/g, '""')}"`).join(",")).join("\r\n");
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = `PO-${todayYmd()}.csv`; a.click();
 }
@@ -433,7 +441,7 @@ function renderForm(m, id) {
   const p = id ? d.pos.find(x => x.id === id) : null;
   if (id && !p) { m.innerHTML = `<div class="card empty">ไม่พบ PO นี้</div>`; return; }
   pendingUploads = [];
-  const v = p || { customerId: "", poNumber: "", poDate: todayYmd(), deliveryDate: "", deliveryTime: "", items: [], responsibleId: "", recipients: "", remark: "" };
+  const v = p || { customerId: "", poNumber: "", poDate: todayYmd(), deliveryDate: "", bookedDate: "", deliveryTime: "", items: [], responsibleId: "", recipients: "", remark: "" };
   const custOpts = d.customers.filter(c => c.active || c.id === v.customerId).map(c => `<option value="${esc(c.id)}" ${c.id === v.customerId ? "selected" : ""}>${esc(c.name)}</option>`).join("");
   const pplOpts = d.people.filter(c => c.active || c.id === v.responsibleId).map(c => `<option value="${esc(c.id)}" ${c.id === v.responsibleId ? "selected" : ""}>${esc(c.name)}</option>`).join("");
   m.innerHTML = `
@@ -448,8 +456,9 @@ function renderForm(m, id) {
           <input class="inp" id="f_custOther" placeholder="พิมพ์ชื่อลูกค้า" autocomplete="off" style="margin-top:8px" hidden aria-label="ชื่อลูกค้า (อื่นๆ)"></div>
         <div><label class="lb" for="f_no">เลขที่ PO <span class="req">*</span></label><input class="inp" id="f_no" value="${esc(v.poNumber)}" required autocomplete="off"><p class="hint warnhint" id="dupHint" hidden></p></div>
         <div><label class="lb" for="f_podate">วันที่ออก PO</label><input class="inp" type="date" id="f_podate" value="${esc(v.poDate)}"></div>
-        <div class="grid2" style="gap:0 10px"><div><label class="lb" for="f_due">กำหนดส่ง <span class="req">*</span></label><input class="inp" type="date" id="f_due" value="${esc(v.deliveryDate)}" required></div>
+        <div class="grid2" style="gap:0 10px"><div><label class="lb" for="f_due">กำหนดส่งใน PO <span class="req">*</span></label><input class="inp" type="date" id="f_due" value="${esc(v.deliveryDate)}" required></div>
           <div><label class="lb" for="f_time">เวลาส่ง (ถ้ามี)</label><input class="inp" type="time" id="f_time" value="${esc(v.deliveryTime)}"></div></div>
+        <div><label class="lb" for="f_book">วันนัดส่งจริง (book) — ถ้ามี</label><input class="inp" type="date" id="f_book" value="${esc(v.bookedDate || "")}"><p class="hint">กรณีโทรนัด DC แล้วได้วันส่งไม่ตรงกับ PO ระบบจะแจ้งเตือนและนับเลยกำหนดตามวันนี้แทน</p></div>
       </div>
       ${p ? `<p class="hint" id="dueHint"></p>` : ""}
     </div>
@@ -526,11 +535,11 @@ function renderForm(m, id) {
     e.preventDefault();
     const items = $$(".itemrow", itemsEl).map(r => ({ product: r.querySelector(".i-p").value.trim(), qty: r.querySelector(".i-q").value.trim(), unit: r.querySelector(".i-u").value.trim(), image: r.dataset.image || "" })).filter(i => i.product);
     const other = $("#f_cust").value === "__other", customerName = $("#f_custOther").value.trim();
-    const po = { id: p && p.id, version: p && p.version, customerId: other ? "" : $("#f_cust").value, customerName: other ? customerName : "", poNumber: $("#f_no").value.trim(), poDate: $("#f_podate").value, deliveryDate: $("#f_due").value,
+    const po = { id: p && p.id, version: p && p.version, customerId: other ? "" : $("#f_cust").value, customerName: other ? customerName : "", poNumber: $("#f_no").value.trim(), poDate: $("#f_podate").value, deliveryDate: $("#f_due").value, bookedDate: $("#f_book").value,
       deliveryTime: $("#f_time").value, items, responsibleId: $("#f_resp").value, recipients: $("#f_rcp").value, remark: $("#f_rm").value.trim() };
     const err = other && !customerName ? "กรุณาพิมพ์ชื่อลูกค้า (อื่นๆ)" : !other && !po.customerId ? "กรุณาเลือกลูกค้า" : !po.poNumber ? "กรุณาใส่เลขที่ PO" : !po.deliveryDate ? "กรุณาใส่วันกำหนดส่ง" : !items.length ? "กรุณาใส่รายการสินค้าอย่างน้อย 1 รายการ" : !po.recipients.trim() ? "กรุณาใส่ Email ผู้รับแจ้งเตือน" : "";
     $("#formErr").textContent = err; if (err) return;
-    if (!p && po.deliveryDate < todayYmd() && !(await confirmBox("กำหนดส่งเป็นวันที่ผ่านมาแล้ว", `วันกำหนดส่ง ${thDate(po.deliveryDate)} ผ่านมาแล้ว ระบบจะไม่ส่งแจ้งเตือนให้ PO นี้ ต้องการบันทึกต่อหรือไม่?`, "บันทึกต่อ")))
+    if (!p && due(po) < todayYmd() && !(await confirmBox("กำหนดส่งเป็นวันที่ผ่านมาแล้ว", `วันส่ง ${thDate(due(po))} ผ่านมาแล้ว ระบบจะไม่ส่งแจ้งเตือนให้ PO นี้ ต้องการบันทึกต่อหรือไม่?`, "บันทึกต่อ")))
       return;
     $("#saveBtn").disabled = true; loading(true, "กำลังบันทึก PO…");
     try {
@@ -571,10 +580,11 @@ function drawDetail(m, p, det) {
   <div class="detail">
     <div class="stack">
       ${canEdit ? `<div class="card"><div class="card-head"><h2>เปลี่ยนสถานะ</h2></div><div class="statusbar">${S.data.statuses.map(s => `<button class="stbtn chip st-${s.id} ${p.status === s.id ? "on" : ""}" data-st="${s.id}">${esc(ST_SHORT[s.id] || s.id)}</button>`).join("")}</div>
-        <p class="hint">เมื่อเปลี่ยนเป็น “จัดส่งแล้ว” หรือ “ยกเลิก” ระบบจะหยุดแจ้งเตือน PO นี้ทันที · “ล่าช้า” ยังแจ้งเตือนต่อ</p></div>` : ""}
+        <p class="hint">เมื่อเปลี่ยนเป็น “จัดส่งแล้ว” หรือ “ยกเลิก” ระบบจะหยุดแจ้งเตือน PO นี้ทันที · “ล่าช้า” ยังแจ้งเตือนต่อ</p>
+        ${CLOSED[p.status] ? "" : `<div class="row" style="margin-top:10px"><button class="btn btn-ghost btn-sm" id="bookBtn">📅 นัดส่ง / เลื่อนวันส่ง</button><span class="hint">โทรนัด DC แล้วได้วันใหม่ กดที่นี่ ระบบเลื่อนการแจ้งเตือนตามให้</span></div>`}</div>` : ""}
       <div class="card"><div class="card-head"><h2>รายละเอียด</h2></div>
         <dl class="kv"><dt>ลูกค้า</dt><dd>${esc(p.customer)}</dd><dt>เลขที่ PO</dt><dd>${esc(p.poNumber)}</dd><dt>วันที่ออก PO</dt><dd>${thDate(p.poDate)}</dd>
-        <dt>กำหนดส่ง</dt><dd><b>${thDate(p.deliveryDate)}</b>${p.deliveryTime ? " เวลา " + esc(p.deliveryTime) : ""}</dd><dt>ผู้รับผิดชอบ</dt><dd>${esc(p.responsible || "-")}</dd>
+        ${isBooked(p) ? `<dt>วันนัดส่งจริง (book)</dt><dd><b>${thDate(p.bookedDate)}</b>${p.deliveryTime ? " เวลา " + esc(p.deliveryTime) : ""} <span class="bk">นัดส่ง</span></dd><dt>กำหนดส่งใน PO</dt><dd>${thDate(p.deliveryDate)}</dd>` : `<dt>กำหนดส่ง</dt><dd><b>${thDate(p.deliveryDate)}</b>${p.deliveryTime ? " เวลา " + esc(p.deliveryTime) : ""}</dd>`}<dt>ผู้รับผิดชอบ</dt><dd>${esc(p.responsible || "-")}</dd>
         <dt>Email แจ้งเตือน</dt><dd>${esc(p.recipients)}</dd><dt>หมายเหตุ</dt><dd>${esc(p.remark || "-")}</dd>
         <dt>สร้างโดย</dt><dd>${esc(p.createdBy)} · ${thDateTime(p.createdAt)}</dd>${p.shippedAt ? `<dt>จัดส่งเมื่อ</dt><dd>${thDateTime(p.shippedAt)}</dd>` : ""}</dl>
         <h3 style="margin:16px 0 8px;font-size:1rem">รายการสินค้า</h3>
@@ -613,6 +623,20 @@ function drawDetail(m, p, det) {
     loading(false); if (arr.length) { toast("อัปโหลดแล้ว"); await renderDetail(m, p.id); reload().catch(() => {}); }
   };
   if (canEdit) $("#dPo").onclick = () => $("#poFileInput").click();
+  if ($("#bookBtn")) $("#bookBtn").onclick = () => {
+    modal(`<h2>วันนัดส่งจริง (book)</h2><p class="hint">PO ${esc(p.poNumber)} · กำหนดส่งใน PO ${thDate(p.deliveryDate)}</p>
+      <label class="lb" for="bkDate">วันที่ DC รับนัดส่ง</label><input class="inp" type="date" id="bkDate" value="${esc(p.bookedDate || p.deliveryDate)}">
+      <p class="hint">ระบบจะยกเลิกรอบแจ้งเตือนเดิมที่ยังไม่ส่ง แล้วแจ้งเตือนใหม่ตามวันนี้ (ล่วงหน้า ${esc(S.data.settings.reminderOffsets)} วัน) และไม่นับว่าเลยกำหนดจนกว่าจะเลยวันนัดส่ง</p><p class="err" id="bkErr"></p>
+      <div class="acts">${p.bookedDate ? `<button class="btn btn-ghost" id="bkClear">ใช้กำหนดส่งใน PO</button><span class="spacer"></span>` : ""}<button class="btn btn-ghost" data-close>ยกเลิก</button><button class="btn btn-primary" id="bkSave">บันทึกวันนัดส่ง</button></div>`);
+    const go = async d => {
+      loading(true, "กำลังบันทึก…");
+      try { const r = await api("setBooked", { id: p.id, bookedDate: d, version: p.version }); upsertPo(r.po); closeModal(); toast(d ? "บันทึกวันนัดส่ง " + thDate(d) + " แล้ว" : "กลับไปใช้กำหนดส่งใน PO แล้ว"); await renderDetail($("#main"), p.id); reload().catch(() => {}); }
+      catch (e) { $("#bkErr").textContent = e.message; }
+      loading(false);
+    };
+    $("#bkSave").onclick = () => { const d = $("#bkDate").value; if (!d) { $("#bkErr").textContent = "กรุณาเลือกวัน"; return; } go(d === p.deliveryDate ? "" : d); };
+    if ($("#bkClear")) $("#bkClear").onclick = () => go("");
+  };
   if ($("#delPo")) $("#delPo").onclick = async () => {
     if (!(await confirmBox("ลบ PO " + p.poNumber + "?", "PO จะถูกซ่อนจากระบบและหยุดแจ้งเตือน (ผู้ดูแลกู้คืนได้จาก Google Sheet)", "ลบ PO", true))) return;
     loading(true); try { await api("deletePO", { id: p.id }); S.data.pos = S.data.pos.filter(x => x.id !== p.id); location.hash = "#/pos"; toast("ลบ PO แล้ว"); reload().catch(() => {}); } catch (er) { toast(er.message, true); } loading(false);
