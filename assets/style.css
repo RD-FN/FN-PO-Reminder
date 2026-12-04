@@ -176,6 +176,7 @@ table.t{width:100%;border-collapse:collapse;font-size:.93rem}
 .selck{width:20px;height:20px;margin:0 8px 0 0;vertical-align:middle;accent-color:var(--bad)}
 tr.picked td,.pocard.picked{background:var(--bad-bg)}
 .nowrap{white-space:nowrap}
+.bk{display:inline-block;font-size:.72rem;font-weight:700;background:var(--info-bg);color:var(--info);border-radius:6px;padding:0 6px;vertical-align:middle}
 .sticky-acts{position:sticky;bottom:0;background:linear-gradient(transparent,var(--bg,#f6faf8) 30%);padding:12px 0 8px;z-index:4}
 .icon-btn{border:1px solid var(--line);background:#fff;border-radius:10px;cursor:pointer;display:grid;place-items:center;min-height:44px}
 .icon-btn:hover{background:var(--bad-bg);color:var(--bad)}
